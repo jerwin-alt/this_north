@@ -206,6 +206,14 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::get('/admin/customers/{customerId}/orders', [AdminCustomerController::class, 'getCustomerOrders'])
         ->whereNumber('customerId');
 
+    
+    
+
+    Route::get('/decorations', [\App\Http\Controllers\DecorationController::class, 'index']);
+    Route::patch('/decorations/{designElement}/stock', [\App\Http\Controllers\DecorationController::class, 'updateStock']);
+    Route::post('/decorations/{designElement}/add-stock', [\App\Http\Controllers\DecorationController::class, 'addStock']);
+    Route::delete('/decorations/{designElement}', [\App\Http\Controllers\DecorationController::class, 'destroy']);
+
 });
 
 /*

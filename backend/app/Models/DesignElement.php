@@ -23,6 +23,10 @@ class DesignElement extends Model
         'color_parts',
         'is_active',
         'display_order',
+        'stock_quantity',
+        'track_stock',
+        'stock_updated_at',
+
     ];
 
     protected $casts = [
@@ -31,6 +35,9 @@ class DesignElement extends Model
         'display_order' => 'integer',
         'supports_color'  => 'boolean',
         'color_parts'     => 'array',
+        'stock_quantity'   => 'integer',
+        'track_stock'      => 'boolean',
+        'stock_updated_at' => 'datetime',
     ];
 
 
@@ -90,4 +97,17 @@ class DesignElement extends Model
 
     //     return null;
     // }
+
+
+
+    public function isCustomText(): bool
+    {
+        return strtolower((string) $this->element_type) === 'custom_text'
+            || strtolower((string) $this->category) === 'custom text';
+    }
+
+    public function stockTransactions()
+    {
+        return $this->hasMany(DecorationStockTransaction::class, 'design_element_id');
+    }
 }

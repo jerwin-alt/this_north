@@ -13,29 +13,35 @@ class DesignElementController extends Controller
     public function index()
     {
         $elements = DesignElement::where('is_active', true)
-            ->orderBy('display_order')
+            ->orderBy('category')
+            ->orderBy('element_name')
             ->get();
 
-        // Group by category
-        $grouped = $elements->groupBy('category')->map(function ($group) {
-            return $group->map(function ($item) {
-                return [
-                    'id' => $item->id,
-                    'element_name' => $item->element_name,
-                    'element_type' => $item->element_type,
-                    'category' => $item->category,
-                    'image_url' => $item->image_url,
-                    'svg_source'     => $item->svg_source,     // NEW
-                    'supports_color' => $item->supports_color, // NEW
-                    'color_parts'    => $item->color_parts,    // NEW
-                    'default_price' => $item->default_price,
-                ];
-            });
-        });
+        $grouped = [];
+        foreach ($elements as $el) {
+            // Exclude Custom Text from catalog (it's customer-generated, not stock-managed)
+            if ($el->isCustomText()) continue;
+
+            $cat = $el->category ?: 'Uncategorized';
+            $grouped[$cat][] = [
+                'id' => $el->id,
+                'element_name' => $el->element_name,
+                'element_type' => $el->element_type,
+                'category' => $cat,
+                'image_url' => $el->image_url,
+                'svg_source' => $el->svg_source,
+                'supports_color' => (bool) $el->supports_color,
+                'color_parts' => $el->color_parts,
+                'default_price' => (float) $el->default_price,
+                'stock_quantity' => $el->track_stock ? (int) $el->stock_quantity : null,
+                'track_stock' => (bool) $el->track_stock,
+                'is_active' => (bool) $el->is_active,
+            ];
+        }
 
         return response()->json([
-            'categories' => $grouped->keys(),
             'elements' => $grouped,
+            'categories' => array_keys($grouped),
         ]);
     }
 }

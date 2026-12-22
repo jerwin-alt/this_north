@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import axios from '/api/axios';
 import {
   Plus, Edit2, Trash2, X, Package, AlertCircle,
-  Loader, Box, ArrowUpCircle, CheckCircle2,
+  Loader, Box, ArrowUpCircle, CheckCircle2, Search, RefreshCw, Layers, Power, Save,
 } from 'lucide-react';
 
 const SAGE = '#4F5F52';
@@ -62,6 +62,31 @@ export default function Ingredients() {
   const [stockSubmitting, setStockSubmitting] = useState(false);
   const [stockError, setStockError] = useState('');
 
+
+    // ── Tabs & Decorations state ──
+  const [activeTab, setActiveTab] = useState('ingredients');
+  const [decorations, setDecorations] = useState([]);
+  const [decorationsLoading, setDecorationsLoading] = useState(false);
+  const [decorationsError, setDecorationsError] = useState(null);
+  const [decorationsSearch, setDecorationsSearch] = useState('');
+  const [decorationsCategory, setDecorationsCategory] = useState('All');
+
+  // ── Decoration Edit / Add Stock Modal state ──
+  const [showDecModal, setShowDecModal] = useState(false);
+  const [decModalMode, setDecModalMode] = useState('set'); // 'set' | 'add'
+  const [editingDecoration, setEditingDecoration] = useState(null);
+  const [stockInput, setStockInput] = useState('');
+  const [decTrackStock, setDecTrackStock] = useState(true);
+  const [decIsActive, setDecIsActive] = useState(true);
+  const [decNotes, setDecNotes] = useState('');
+  const [decSubmitting, setDecSubmitting] = useState(false);
+  const [decError, setDecError] = useState('');
+
+
+  // ── Toggle Active/Inactive Confirmation Modal state ──
+  const [toggleConfirm, setToggleConfirm] = useState({ show: false, decoration: null });
+  const [toggleLoading, setToggleLoading] = useState(false);
+
   // Fetch all ingredients
   const fetchIngredients = async () => {
     setLoading(true);
@@ -86,6 +111,130 @@ export default function Ingredients() {
   useEffect(() => {
     fetchIngredients();
   }, []);
+
+
+    const fetchDecorations = async () => {
+    setDecorationsLoading(true);
+    try {
+      const res = await axios.get('/decorations');
+      setDecorations(res.data.decorations || []);
+      setDecorationsError(null);
+    } catch (err) {
+      console.error('Error fetching decorations:', err);
+      setDecorationsError(err.response?.data?.message || 'Failed to load decorations');
+    } finally {
+      setDecorationsLoading(false);
+    }
+  };
+
+  const handleTabChange = (tab) => {
+    setActiveTab(tab);
+    if (tab === 'decorations' && decorations.length === 0 && !decorationsLoading) {
+      fetchDecorations();
+    }
+  };
+
+  // ── Decoration Modal handlers ──
+  const openDecorationModal = (decoration, mode = 'set') => {
+    setEditingDecoration(decoration);
+    setDecModalMode(mode);
+    setStockInput(String(decoration.stock_quantity ?? 0));
+    setDecTrackStock(decoration.track_stock !== false);
+    setDecIsActive(decoration.is_active !== false);
+    setDecNotes('');
+    setDecError('');
+    setShowDecModal(true);
+  };
+
+  const closeDecorationModal = () => {
+    setShowDecModal(false);
+    setEditingDecoration(null);
+    setStockInput('');
+    setDecNotes('');
+    setDecError('');
+  };
+
+  const handleDecorationStockSubmit = async (e) => {
+    e.preventDefault();
+    if (!editingDecoration) return;
+
+    const parsed = parseInt(stockInput, 10);
+    if (Number.isNaN(parsed) || parsed < 0) {
+      setDecError('Please enter a valid non-negative whole number.');
+      return;
+    }
+    if (decModalMode === 'add' && parsed <= 0) {
+      setDecError('Quantity to add must be at least 1.');
+      return;
+    }
+
+    setDecSubmitting(true);
+    setDecError('');
+    try {
+      if (decModalMode === 'add') {
+        await axios.post(`/decorations/${editingDecoration.id}/add-stock`, {
+          quantity: parsed,
+          notes: decNotes || undefined,
+        });
+        showToast(`Added ${parsed} stock to ${editingDecoration.element_name}.`, 'success');
+      } else {
+        await axios.patch(`/decorations/${editingDecoration.id}/stock`, {
+          stock_quantity: parsed,
+          track_stock: decTrackStock,
+          is_active: decIsActive,
+          notes: decNotes || undefined,
+        });
+        showToast(`${editingDecoration.element_name} updated successfully.`, 'success');
+      }
+      await fetchDecorations();
+      closeDecorationModal();
+    } catch (err) {
+      const data = err.response?.data;
+      if (err.response?.status === 422 && data?.errors) {
+        const first = Object.values(data.errors)[0];
+        setDecError(Array.isArray(first) ? first[0] : first);
+      } else {
+        setDecError(data?.message || 'Failed to update decoration stock.');
+      }
+    } finally {
+      setDecSubmitting(false);
+    }
+  };
+
+  // Opens the confirmation modal instead of toggling immediately
+  const openToggleConfirm = (dec) => {
+    setToggleConfirm({ show: true, decoration: dec });
+  };
+
+  const closeToggleConfirm = () => {
+    if (toggleLoading) return; // prevent closing mid-request
+    setToggleConfirm({ show: false, decoration: null });
+  };
+
+  // Runs only when admin clicks Confirm inside the modal
+  const handleConfirmToggleDecoration = async () => {
+    const dec = toggleConfirm.decoration;
+    if (!dec) return;
+
+    setToggleLoading(true);
+    try {
+      await axios.patch(`/decorations/${dec.id}/stock`, {
+        stock_quantity: dec.stock_quantity,
+        track_stock: dec.track_stock,
+        is_active: !dec.is_active,
+      });
+      await fetchDecorations();
+      setToggleConfirm({ show: false, decoration: null });
+      showToast(
+        `${dec.element_name} ${!dec.is_active ? 'activated' : 'deactivated'}.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to update status', 'error');
+    } finally {
+      setToggleLoading(false);
+    }
+  };
 
   const resetForm = () => {
     setFormData({
@@ -286,7 +435,7 @@ export default function Ingredients() {
 
       <div className="max-w-7xl mx-auto relative" style={{ zIndex: 1 }}>
         {/* ── Header ── */}
-        <div className="anim-up flex flex-wrap justify-between items-start gap-4 mb-8">
+        <div className="anim-up flex flex-wrap justify-between items-start gap-4 mb-6">
           <div>
             <div className="flex items-center gap-3 mb-1">
               <div style={{
@@ -296,27 +445,73 @@ export default function Ingredients() {
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 boxShadow: '0 4px 12px rgba(79,95,82,0.25)',
               }}>
-                <Box size={18} color="#fff" />
+                {activeTab === 'ingredients' ? <Box size={18} color="#fff" /> : <Layers size={18} color="#fff" />}
               </div>
               <h1 style={{ color: SAGE, fontSize: '1.55rem', fontWeight: 700, letterSpacing: '-0.02em' }}>
-                Ingredient Management
+                {activeTab === 'ingredients' ? 'Ingredient Management' : 'Decoration Management'}
               </h1>
             </div>
             <p style={{ color: MUTED_GRAY, fontSize: '0.82rem', letterSpacing: '0.03em', marginLeft: 48 }}>
-              {ingredients.length} ingredient{ingredients.length !== 1 ? 's' : ''} in inventory
+              {activeTab === 'ingredients'
+                ? `${ingredients.length} ingredient${ingredients.length !== 1 ? 's' : ''} in inventory`
+                : `${decorations.length} decoration${decorations.length !== 1 ? 's' : ''} in catalog`}
             </p>
           </div>
 
+          {activeTab === 'ingredients' ? (
+            <button
+              onClick={openAddModal}
+              className="primary-btn flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-medium"
+              style={{
+                background: `linear-gradient(135deg, ${SAGE} 0%, #3e4c42 100%)`,
+                boxShadow: '0 4px 14px rgba(79,95,82,0.28)',
+              }}
+            >
+              <Plus size={16} strokeWidth={2.2} />
+              Add Ingredient
+            </button>
+          ) : (
+            <button
+              onClick={fetchDecorations}
+              disabled={decorationsLoading}
+              className="sec-btn flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium disabled:opacity-60"
+              style={{
+                color: SAGE,
+                background: '#fff',
+                border: '1.5px solid rgba(79,95,82,0.22)',
+              }}
+            >
+              <RefreshCw size={15} className={decorationsLoading ? 'animate-spin' : ''} />
+              Refresh
+            </button>
+          )}
+        </div>
+
+        {/* ── Tabs ── */}
+        <div className="anim-up flex gap-2 mb-6">
           <button
-            onClick={openAddModal}
-            className="primary-btn flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-medium"
-            style={{
-              background: `linear-gradient(135deg, ${SAGE} 0%, #3e4c42 100%)`,
-              boxShadow: '0 4px 14px rgba(79,95,82,0.28)',
-            }}
+            onClick={() => handleTabChange('ingredients')}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all"
+            style={
+              activeTab === 'ingredients'
+                ? { background: SAGE, color: '#fff', boxShadow: '0 4px 12px rgba(79,95,82,0.25)', border: '1.5px solid transparent' }
+                : { background: '#fff', color: SAGE, border: '1.5px solid rgba(79,95,82,0.2)' }
+            }
           >
-            <Plus size={16} strokeWidth={2.2} />
-            Add Ingredient
+            <Box size={16} />
+            Ingredients
+          </button>
+          <button
+            onClick={() => handleTabChange('decorations')}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all"
+            style={
+              activeTab === 'decorations'
+                ? { background: SAGE, color: '#fff', boxShadow: '0 4px 12px rgba(79,95,82,0.25)', border: '1.5px solid transparent' }
+                : { background: '#fff', color: SAGE, border: '1.5px solid rgba(79,95,82,0.2)' }
+            }
+          >
+            <Layers size={16} />
+            Decorations
           </button>
         </div>
 
@@ -324,6 +519,8 @@ export default function Ingredients() {
         <div className="divider-line mb-7" />
 
         {/* ── Table Card ── */}
+        {/* ── INGREDIENTS TAB ── */}
+        {activeTab === 'ingredients' && (
         <div className="anim-up-delay rounded-2xl overflow-hidden" style={{
           background: '#fff',
           border: '1.5px solid rgba(242,237,228,0.9)',
@@ -476,7 +673,211 @@ export default function Ingredients() {
             </table>
           </div>
         </div>
+        )}
+
+        {/* ── DECORATIONS TAB ── */}
+        {activeTab === 'decorations' && (
+          <>
+            {/* Search & Category filter */}
+            <div className="anim-up-delay flex flex-wrap items-center gap-3 mb-4">
+              <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: 360 }}>
+                <Search size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: MUTED_GRAY }} />
+                <input
+                  type="text"
+                  placeholder="Search decorations…"
+                  value={decorationsSearch}
+                  onChange={(e) => setDecorationsSearch(e.target.value)}
+                  className="modal-input w-full rounded-xl border text-sm"
+                  style={{
+                    paddingLeft: 36, paddingRight: 12, paddingTop: 10, paddingBottom: 10,
+                    borderColor: 'rgba(166,162,154,0.3)', color: SAGE, background: '#fff',
+                  }}
+                />
+              </div>
+              <select
+                value={decorationsCategory}
+                onChange={(e) => setDecorationsCategory(e.target.value)}
+                className="modal-input rounded-xl border text-sm"
+                style={{
+                  padding: '10px 14px',
+                  borderColor: 'rgba(166,162,154,0.3)', color: SAGE, background: '#fff',
+                }}
+              >
+                <option value="All">All Categories</option>
+                {Array.from(new Set(decorations.map((d) => d.category).filter(Boolean))).map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+
+            {decorationsLoading ? (
+              <div className="flex flex-col items-center gap-3 py-16">
+                <Loader className="animate-spin" style={{ color: SAGE }} size={32} />
+                <p style={{ color: MUTED_GRAY, fontSize: '0.85rem' }}>Loading decorations…</p>
+              </div>
+            ) : decorationsError ? (
+              <div className="flex items-center gap-3 p-4 rounded-2xl" style={{ background: '#FEF2F2', color: '#DC2626', border: '1px solid #FEE2E2' }}>
+                <AlertCircle size={20} />
+                <span style={{ fontSize: '0.875rem' }}>{decorationsError}</span>
+              </div>
+            ) : (
+              <div className="anim-up-delay rounded-2xl overflow-hidden" style={{
+                background: '#fff',
+                border: '1.5px solid rgba(242,237,228,0.9)',
+                boxShadow: '0 4px 24px rgba(79,95,82,0.07)',
+              }}>
+                <div className="overflow-x-auto">
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
+                    <thead>
+                      <tr style={{
+                        background: `linear-gradient(135deg, rgba(242,237,228,0.9), rgba(255,243,217,0.4))`,
+                        borderBottom: '1.5px solid rgba(242,237,228,1)',
+                      }}>
+                        {['ID', 'Name', 'Category', 'Current Stock', 'Status', 'Actions'].map((h, i) => (
+                          <th key={h} style={{
+                            padding: '14px 20px',
+                            textAlign: i === 5 ? 'right' : 'left',
+                            fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.08em',
+                            textTransform: 'uppercase', color: SAGE, whiteSpace: 'nowrap',
+                          }}>
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const filtered = decorations.filter((d) => {
+                          const matchSearch = !decorationsSearch || d.element_name.toLowerCase().includes(decorationsSearch.toLowerCase());
+                          const matchCat = decorationsCategory === 'All' || d.category === decorationsCategory;
+                          return matchSearch && matchCat;
+                        });
+                        if (filtered.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan="6" style={{ textAlign: 'center', padding: '64px 24px' }}>
+                                <div style={{
+                                  width: 64, height: 64, background: 'rgba(166,162,154,0.1)', borderRadius: 18,
+                                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                  border: '1.5px dashed rgba(166,162,154,0.35)', margin: '0 auto 12px',
+                                }}>
+                                  <Layers size={28} style={{ color: MUTED_GRAY, opacity: 0.4 }} />
+                                </div>
+                                <p style={{ color: MUTED_GRAY, fontSize: '0.875rem' }}>No decorations found.</p>
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return filtered.map((dec, idx) => (
+                          <tr key={dec.id} className="table-row-hover" style={{
+                            borderBottom: idx < filtered.length - 1 ? '1px solid rgba(242,237,228,0.8)' : 'none',
+                          }}>
+                            <td style={{ padding: '14px 20px', whiteSpace: 'nowrap' }}>
+                              <span style={{
+                                fontSize: '0.7rem', fontWeight: 700, color: MUTED_GRAY,
+                                letterSpacing: '0.05em', background: 'rgba(166,162,154,0.1)',
+                                padding: '2px 8px', borderRadius: 6,
+                              }}>#{dec.id}</span>
+                            </td>
+                            <td style={{ padding: '14px 20px', whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                <div style={{
+                                  width: 30, height: 30, borderRadius: 8, flexShrink: 0,
+                                  background: `linear-gradient(135deg, rgba(79,95,82,0.12), rgba(79,95,82,0.06))`,
+                                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                  border: '1px solid rgba(79,95,82,0.12)',
+                                }}>
+                                  <Layers size={13} style={{ color: SAGE }} />
+                                </div>
+                                <span style={{ color: SAGE, fontWeight: 600, fontSize: '0.875rem' }}>
+                                  {dec.element_name}
+                                </span>
+                              </div>
+                            </td>
+                            <td style={{ padding: '14px 20px', whiteSpace: 'nowrap' }}>
+                              <span style={{
+                                fontSize: '0.75rem', fontWeight: 600, color: SAGE,
+                                background: 'rgba(79,95,82,0.07)', border: '1px solid rgba(79,95,82,0.12)',
+                                padding: '3px 10px', borderRadius: 8, letterSpacing: '0.03em',
+                              }}>{dec.category || '—'}</span>
+                            </td>
+                            <td style={{ padding: '14px 20px', whiteSpace: 'nowrap' }}>
+                              {dec.track_stock ? (
+                                <span className={dec.stock_quantity > 0 ? 'stock-pill-ok' : 'stock-pill-empty'} style={{
+                                  display: 'inline-flex', alignItems: 'center', gap: 5,
+                                  padding: '3px 10px', borderRadius: 8, fontSize: '0.75rem', fontWeight: 700,
+                                }}>
+                                  <span style={{
+                                    width: 6, height: 6, borderRadius: '50%',
+                                    background: dec.stock_quantity > 0 ? '#34d468' : '#ef4444',
+                                    display: 'inline-block', flexShrink: 0,
+                                  }} />
+                                  {dec.stock_quantity > 0 ? `${dec.stock_quantity} available` : 'Out of Stock'}
+                                </span>
+                              ) : (
+                                <span style={{
+                                  fontSize: '0.75rem', color: MUTED_GRAY,
+                                  background: 'rgba(166,162,154,0.12)', padding: '3px 10px', borderRadius: 8,
+                                }}>Not tracked</span>
+                              )}
+                            </td>
+                            <td style={{ padding: '14px 20px', whiteSpace: 'nowrap' }}>
+                              <span style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 5,
+                                padding: '3px 10px', borderRadius: 8, fontSize: '0.72rem', fontWeight: 700,
+                                background: dec.is_active ? 'rgba(52,211,104,0.1)' : 'rgba(166,162,154,0.15)',
+                                color: dec.is_active ? '#1a7a3a' : MUTED_GRAY,
+                                border: `1px solid ${dec.is_active ? 'rgba(52,211,104,0.2)' : 'rgba(166,162,154,0.25)'}`,
+                              }}>
+                                {dec.is_active ? 'Active' : 'Inactive'}
+                              </span>
+                            </td>
+                            <td style={{ padding: '14px 20px', whiteSpace: 'nowrap', textAlign: 'right' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
+                                <button
+                                  onClick={() => openDecorationModal(dec, 'add')}
+                                  className="action-btn"
+                                  style={{ padding: '7px', color: '#0d9488', background: 'rgba(13,148,136,0.1)' }}
+                                  title="Add stock"
+                                >
+                                  <ArrowUpCircle size={14} strokeWidth={2} />
+                                </button>
+                                <button
+                                  onClick={() => openDecorationModal(dec, 'set')}
+                                  className="action-btn"
+                                  style={{ padding: '7px', color: SAGE, background: 'rgba(79,95,82,0.08)' }}
+                                  title="Edit stock"
+                                >
+                                  <Edit2 size={14} strokeWidth={2} />
+                                </button>
+                                <button
+                                  onClick={() => openToggleConfirm(dec)}
+                                  className="action-btn"
+                                  style={{
+                                    padding: '7px',
+                                    color: dec.is_active ? '#b45309' : '#1a7a3a',
+                                    background: dec.is_active ? 'rgba(245,158,11,0.1)' : 'rgba(52,211,104,0.1)',
+                                  }}
+                                  title={dec.is_active ? 'Deactivate' : 'Activate'}
+                                >
+                                  <Power size={14} strokeWidth={2} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ));
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
+
+
+      
 
       {/* ══ Add/Edit Modal ══ */}
       {showModal && (
@@ -770,8 +1171,269 @@ export default function Ingredients() {
         </div>
       )}
 
+
+
+            {/* ══ Activate / Deactivate Decoration Confirmation Modal ══ */}
+      {toggleConfirm.show && toggleConfirm.decoration && (
+        <div style={{
+          position: 'fixed', inset: 0,
+          background: 'rgba(30,35,30,0.45)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 60, padding: 16, backdropFilter: 'blur(4px)',
+        }}>
+          <div className="anim-modal" style={{
+            background: '#fff',
+            borderRadius: 22,
+            padding: '32px 28px',
+            maxWidth: 420, width: '100%',
+            textAlign: 'center',
+            boxShadow: '0 24px 60px rgba(79,95,82,0.18), 0 4px 16px rgba(0,0,0,0.08)',
+            border: '1px solid rgba(242,237,228,0.8)',
+          }}>
+            <div style={{
+              width: 60, height: 60,
+              background: toggleConfirm.decoration.is_active
+                ? 'rgba(245,158,11,0.1)'
+                : 'rgba(52,211,104,0.1)',
+              borderRadius: 18,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              margin: '0 auto 18px',
+              border: `1.5px solid ${
+                toggleConfirm.decoration.is_active
+                  ? 'rgba(245,158,11,0.22)'
+                  : 'rgba(52,211,104,0.25)'
+              }`,
+            }}>
+              <Power
+                size={26}
+                style={{
+                  color: toggleConfirm.decoration.is_active ? '#b45309' : '#1a7a3a',
+                }}
+              />
+            </div>
+
+            <h3 style={{ color: SAGE, fontWeight: 700, fontSize: '1.1rem', marginBottom: 8 }}>
+              {toggleConfirm.decoration.is_active
+                ? 'Deactivate Decoration?'
+                : 'Activate Decoration?'}
+            </h3>
+
+            <p style={{ color: MUTED_GRAY, fontSize: '0.83rem', lineHeight: 1.6, marginBottom: 24 }}>
+              {toggleConfirm.decoration.is_active ? (
+                <>
+                  <strong style={{ color: SAGE }}>{toggleConfirm.decoration.element_name}</strong>{' '}
+                  will be hidden from the Customer Mobile Decorate section. Customers will not be
+                  able to select it until it is activated again.
+                </>
+              ) : (
+                <>
+                  <strong style={{ color: SAGE }}>{toggleConfirm.decoration.element_name}</strong>{' '}
+                  will become visible and selectable again in the Customer Mobile Decorate section.
+                </>
+              )}
+            </p>
+
+            <div className="divider-line mb-6" />
+
+            <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
+              <button
+                onClick={closeToggleConfirm}
+                disabled={toggleLoading}
+                className="sec-btn px-5 py-2.5 rounded-xl border text-sm font-medium disabled:opacity-50"
+                style={{
+                  borderColor: 'rgba(166,162,154,0.3)',
+                  color: MUTED_GRAY,
+                  background: 'transparent',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfirmToggleDecoration}
+                disabled={toggleLoading}
+                className="primary-btn flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-medium disabled:opacity-60"
+                style={{
+                  background: toggleConfirm.decoration.is_active
+                    ? 'linear-gradient(135deg, #F59E0B, #D97706)'
+                    : 'linear-gradient(135deg, #4F5F52, #3e4c42)',
+                  boxShadow: toggleConfirm.decoration.is_active
+                    ? '0 4px 14px rgba(245,158,11,0.3)'
+                    : '0 4px 14px rgba(79,95,82,0.28)',
+                }}
+              >
+                {toggleLoading ? (
+                  <Loader size={14} className="animate-spin" />
+                ) : (
+                  <Power size={14} />
+                )}
+                {toggleLoading
+                  ? 'Updating…'
+                  : toggleConfirm.decoration.is_active
+                  ? 'Yes, deactivate'
+                  : 'Yes, activate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+
+
+            {/* ══ Decoration Stock Modal ══ */}
+      {showDecModal && editingDecoration && (
+        <div style={{
+          position: 'fixed', inset: 0,
+          background: 'rgba(30,35,30,0.45)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 50, padding: 16, backdropFilter: 'blur(4px)',
+        }}>
+          <div className="anim-modal" style={{
+            background: '#fff',
+            borderRadius: 22,
+            width: '100%', maxWidth: 440,
+            boxShadow: '0 24px 60px rgba(79,95,82,0.18), 0 4px 16px rgba(0,0,0,0.08)',
+            border: '1px solid rgba(242,237,228,0.8)',
+            overflow: 'hidden',
+          }}>
+            <div style={{
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+              padding: '20px 24px',
+              borderBottom: `1px solid ${CREAM}`,
+              background: `linear-gradient(135deg, rgba(79,95,82,0.04), rgba(255,243,217,0.3))`,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{
+                  width: 34, height: 34,
+                  background: `linear-gradient(135deg, ${SAGE}, #3e4c42)`,
+                  borderRadius: 10,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                }}>
+                  <Layers size={16} color="#fff" />
+                </div>
+                <div>
+                  <h3 style={{ color: SAGE, fontWeight: 700, fontSize: '1.02rem' }}>
+                    {decModalMode === 'add' ? 'Add Stock' : 'Edit Decoration'}
+                  </h3>
+                  <p style={{ color: MUTED_GRAY, fontSize: '0.75rem' }}>
+                    {editingDecoration.element_name} · {editingDecoration.category || 'Uncategorized'}
+                  </p>
+                </div>
+              </div>
+              <button onClick={closeDecorationModal} style={{
+                color: MUTED_GRAY, padding: 7, borderRadius: 10,
+                background: 'transparent', border: 'none', cursor: 'pointer',
+              }}>
+                <X size={19} />
+              </button>
+            </div>
+
+            <form onSubmit={handleDecorationStockSubmit} style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {decError && (
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: 10,
+                  padding: '11px 14px', borderRadius: 12, fontSize: '0.82rem',
+                  background: '#FEF2F2', color: '#DC2626', border: '1px solid #FEE2E2',
+                }}>
+                  <AlertCircle size={15} /> {decError}
+                </div>
+              )}
+
+              {decModalMode === 'set' && (
+                <div style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '10px 14px', borderRadius: 12,
+                  background: 'rgba(79,95,82,0.05)', border: '1px solid rgba(79,95,82,0.12)',
+                }}>
+                  <span style={{ fontSize: '0.8rem', color: MUTED_GRAY }}>Current stock</span>
+                  <span style={{ fontSize: '0.9rem', fontWeight: 700, color: SAGE }}>
+                    {editingDecoration.stock_quantity} available
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label style={{
+                  display: 'block', fontSize: '0.7rem', fontWeight: 700, color: SAGE,
+                  letterSpacing: '0.07em', textTransform: 'uppercase', marginBottom: 6,
+                }}>
+                  {decModalMode === 'add' ? 'Quantity to Add *' : 'Set Stock Quantity *'}
+                </label>
+                <input
+                  type="number"
+                  min={decModalMode === 'add' ? 1 : 0}
+                  step="1"
+                  value={stockInput}
+                  onChange={(e) => setStockInput(e.target.value)}
+                  required
+                  className="modal-input w-full px-3.5 py-2.5 rounded-xl border text-sm"
+                  style={{ borderColor: 'rgba(166,162,154,0.3)', color: SAGE, background: '#fafafa' }}
+                />
+              </div>
+
+              {decModalMode === 'set' && (
+                <>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={decTrackStock}
+                      onChange={(e) => setDecTrackStock(e.target.checked)}
+                      className="checkbox-custom"
+                      style={{ width: 16, height: 16, borderRadius: 4 }}
+                    />
+                    <span style={{ fontSize: '0.85rem', color: SAGE, fontWeight: 500 }}>
+                      Track stock for this decoration
+                    </span>
+                  </label>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={decIsActive}
+                      onChange={(e) => setDecIsActive(e.target.checked)}
+                      className="checkbox-custom"
+                      style={{ width: 16, height: 16, borderRadius: 4 }}
+                    />
+                    <span style={{ fontSize: '0.85rem', color: SAGE, fontWeight: 500 }}>
+                      Active <span style={{ color: MUTED_GRAY, fontWeight: 400 }}>(visible to customers)</span>
+                    </span>
+                  </label>
+                </>
+              )}
+
+              <div>
+                <label style={{
+                  display: 'block', fontSize: '0.7rem', fontWeight: 700, color: SAGE,
+                  letterSpacing: '0.07em', textTransform: 'uppercase', marginBottom: 6,
+                }}>Notes</label>
+                <textarea
+                  value={decNotes}
+                  onChange={(e) => setDecNotes(e.target.value)}
+                  rows={2}
+                  placeholder="Optional — e.g. restock delivery, manual correction…"
+                  className="modal-input w-full px-3.5 py-2.5 rounded-xl border text-sm resize-none"
+                  style={{ borderColor: 'rgba(166,162,154,0.3)', color: SAGE, background: '#fafafa' }}
+                />
+              </div>
+
+              <div className="divider-line" />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button type="button" onClick={closeDecorationModal} className="sec-btn px-5 py-2.5 rounded-xl border text-sm font-medium" style={{ borderColor: 'rgba(166,162,154,0.3)', color: MUTED_GRAY, background: 'transparent' }}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={decSubmitting} className="primary-btn flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-sm font-medium disabled:opacity-50" style={{ background: `linear-gradient(135deg, ${SAGE}, #3e4c42)` }}>
+                  {decSubmitting ? <Loader size={15} className="animate-spin" /> : <Save size={15} />}
+                  {decSubmitting ? 'Saving…' : decModalMode === 'add' ? 'Add Stock' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+
+
       {/* ══ Toast (auto-dismissing notification) ══ */}
-      {toast.show && (
+      {toast.show && (  
         <div
           role="status"
           aria-live="polite"

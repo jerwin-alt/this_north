@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import axios from '/api/axios';
 import {
   ShoppingBag, DollarSign, Clock, AlertTriangle,
-  BarChart3, TrendingUp, Box, ArrowRight
+  BarChart3, TrendingUp, Box, ArrowRight, Sparkles
 } from 'lucide-react';
 
 // ── Chart.js imports ──
@@ -85,6 +85,7 @@ export default function DashboardOverview() {
   const [orderStatusData, setOrderStatusData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [insights, setInsights] = useState([]);
 
   const chartRef = useRef(null);
 
@@ -172,6 +173,108 @@ export default function DashboardOverview() {
         color: statusColorMap[s] || MUTED_GRAY,
       }));
       setOrderStatusData(statusData);
+
+      // ── Compute plain-language Insights (North Cakes) ──
+      const totalOrdersCount = orders.length;
+      const completedCount = statusCounts['completed'] || 0;
+      const pendingCount = statusCounts['pending'] || 0;
+      const confirmedCount = statusCounts['confirmed'] || 0;
+      const preparingCount = statusCounts['preparing'] || 0;
+      const readyCount = statusCounts['ready'] || 0;
+      const cancelledCount = statusCounts['cancelled'] || 0;
+      const activePipelineCount = pendingCount + confirmedCount + preparingCount + readyCount;
+
+      const completedRate = totalOrdersCount > 0
+        ? Math.round((completedCount / totalOrdersCount) * 100)
+        : 0;
+
+      // Revenue from last7Days (excludes cancelled, matches existing chart)
+      const weekRevenue = last7Days.reduce((sum, d) => sum + d.amount, 0);
+      const avgDailyRevenue = weekRevenue / 7;
+      const strongestDay = [...last7Days].sort((a, b) => b.amount - a.amount)[0];
+      const zeroDays = last7Days.filter(d => d.amount <= 0).length;
+      const activeDays = 7 - zeroDays;
+
+      // Inventory
+      const outOfStockProducts = products.filter(
+        p => p.track_stock && (p.stock_quantity ?? 0) <= 0
+      );
+      const lowStockTotal = lowStockProductsList.length;
+      const urgentNames = sortedLowStock
+        .slice(0, 3)
+        .map(p => p.name)
+        .filter(Boolean);
+
+      const nextInsights = [];
+
+      // 1) REVENUE
+      {
+        const strongText = strongestDay && strongestDay.amount > 0
+          ? ` ${strongestDay.day} was the strongest day at ₱${strongestDay.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+          : '';
+        const zeroText = zeroDays > 0
+          ? ` ${zeroDays} day${zeroDays === 1 ? '' : 's'} had no recorded sales.`
+          : ' Sales were recorded on every day of the week.';
+
+        nextInsights.push({
+          category: 'REVENUE',
+          summary: `Over the last 7 days, non-cancelled orders brought in ₱${weekRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, averaging ₱${avgDailyRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} per day.${strongText}${zeroText}`,
+          why: strongestDay && strongestDay.amount > 0 && weekRevenue > 0
+            ? `${strongestDay.day} alone accounted for ${Math.round((strongestDay.amount / weekRevenue) * 100)}% of the 7-day total. ${zeroDays > 0 ? `${zeroDays} inactive day${zeroDays === 1 ? '' : 's'} pulls the daily average down.` : 'Revenue is spread across the week.'} Today's completed revenue is ₱${revenueToday ? revenueToday.toLocaleString() : '0'}.`
+            : 'No non-cancelled revenue has been recorded in the last 7 days, so there is no positive sales trend to build on yet.',
+          recommendation: zeroDays > 0 || activeDays < 7
+            ? 'Promote bundles, daily specials, or limited-time offers on slow days to smooth out weekly revenue.'
+            : 'Maintain current promotions and keep best-selling items well stocked to sustain weekly sales.',
+        });
+      }
+
+      // 2) ORDERS
+      {
+        nextInsights.push({
+          category: 'ORDERS',
+          summary: `There are ${totalOrdersCount} orders on record: ${completedCount} completed (${completedRate}%), ${confirmedCount} confirmed, ${preparingCount} preparing, ${readyCount} ready, ${pendingCount} pending and ${cancelledCount} cancelled.${pendingCount > 0 ? ` ${pendingCount} order${pendingCount === 1 ? '' : 's'} still need${pendingCount === 1 ? 's' : ''} confirmation.` : ''}`,
+          why: totalOrdersCount > 0
+            ? `Completed orders represent ${completedRate}% of all orders. ${activePipelineCount > 0 ? `${activePipelineCount} order${activePipelineCount === 1 ? '' : 's'} remain${activePipelineCount === 1 ? 's' : ''} in progress, so reviewing pending and confirmed orders keeps customers updated.` : 'No orders are currently waiting in the pipeline.'}`
+            : 'There are no orders yet, so the order workflow has not been exercised.',
+          recommendation: pendingCount > 0
+            ? 'Review and confirm pending orders as soon as possible so customers know their order is secured.'
+            : cancelledCount > 0
+            ? 'Investigate cancelled orders to identify common reasons and reduce future cancellations.'
+            : 'Keep monitoring active orders and maintain quick confirmation times.',
+        });
+      }
+
+      // 3) INVENTORY
+      {
+        const outCount = outOfStockProducts.length;
+        const namesText = urgentNames.length > 0 ? ` Urgent items include: ${urgentNames.join(', ')}.` : '';
+        nextInsights.push({
+          category: 'INVENTORY',
+          summary: `${lowStockTotal} item${lowStockTotal === 1 ? '' : 's'} ${lowStockTotal === 1 ? 'is' : 'are'} at or below the minimum stock threshold (${outCount} out of stock).${namesText}`,
+          why: lowStockTotal > 0
+            ? `Items at or below ${DEFAULT_MIN_STOCK} unit${DEFAULT_MIN_STOCK === 1 ? '' : 's'} risk stockouts if demand continues, which can block order fulfillment.`
+            : 'All tracked products currently have stock above their minimum threshold.',
+          recommendation: lowStockTotal > 0
+            ? `Restock ${urgentNames.length > 0 ? urgentNames.join(', ') : 'low-stock products'} immediately and review reorder points for frequently used items.`
+            : 'Continue monitoring stock levels and replenish before reaching the minimum threshold.',
+        });
+      }
+
+      // 4) OPERATIONS (Pending Loss Reports)
+      {
+        nextInsights.push({
+          category: 'OPERATIONS',
+          summary: `${pendingLossReports} loss report${pendingLossReports === 1 ? '' : 's'} ${pendingLossReports === 1 ? 'is' : 'are'} currently pending review.`,
+          why: pendingLossReports > 0
+            ? 'Unreviewed loss reports keep inventory discrepancies open and can hide shrinkage or recording errors.'
+            : 'There are no pending loss reports waiting for admin action.',
+          recommendation: pendingLossReports > 0
+            ? 'Review pending lost-and-damage reports and approve or reject them to keep inventory accurate.'
+            : 'No action needed — continue logging damaged or lost items promptly.',
+        });
+      }
+
+      setInsights(nextInsights);
 
       setError(null);
     } catch (err) {
@@ -438,6 +541,173 @@ export default function DashboardOverview() {
         .chartjs-tooltip {
           z-index: 999 !important;
         }
+
+        /* ── Insights Panel ── */
+        .insights-panel {
+          background: #fff;
+          border-radius: 20px;
+          border: 1.5px solid rgba(242,237,228,0.9);
+          box-shadow: 0 4px 24px rgba(79,95,82,0.08);
+          padding: 22px 24px;
+          margin-bottom: 24px;
+        }
+        .insights-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          margin-bottom: 16px;
+          flex-wrap: wrap;
+        }
+        .insights-header-left {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .insights-header-icon {
+          width: 36px;
+          height: 36px;
+          border-radius: 12px;
+          background: linear-gradient(135deg, #4F5F52, #3e4c42);
+          box-shadow: 0 4px 12px rgba(79,95,82,0.25);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .insights-title {
+          color: ${SAGE};
+          font-weight: 800;
+          font-size: 1.05rem;
+          letter-spacing: -0.01em;
+          margin-bottom: 2px;
+        }
+        .insights-subtitle {
+          color: ${MUTED_GRAY};
+          font-size: 0.78rem;
+        }
+        .insights-count-pill {
+          font-size: 0.68rem;
+          font-weight: 700;
+          color: ${SAGE};
+          background: rgba(79,95,82,0.08);
+          border: 1px solid rgba(79,95,82,0.16);
+          padding: 4px 10px;
+          border-radius: 999px;
+        }
+
+        /* Invisible scrollable container */
+        .insights-scroll {
+          max-height: 330px;
+          overflow-y: auto;
+          padding-right: 4px;
+          scrollbar-width: none;        /* Firefox */
+          -ms-overflow-style: none;     /* IE / Edge */
+        }
+        .insights-scroll::-webkit-scrollbar {
+          display: none;                /* Chrome / Safari / WebView */
+        }
+
+        .insight-item {
+          position: relative;
+          background: linear-gradient(135deg, #FAF8F4 0%, #FFFFFF 100%);
+          border: 1.5px solid rgba(242,237,228,0.95);
+          border-left-width: 4px;
+          border-radius: 16px;
+          padding: 16px 18px;
+          margin-bottom: 12px;
+          box-shadow: 0 2px 10px rgba(79,95,82,0.04);
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .insight-item:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 8px 20px rgba(79,95,82,0.10);
+        }
+        .insight-item:last-child {
+          margin-bottom: 0;
+        }
+        .insight-item.revenue    { border-left-color: #4F5F52; }
+        .insight-item.orders     { border-left-color: #D4A03D; }
+        .insight-item.inventory  { border-left-color: #C75B5B; }
+        .insight-item.operations { border-left-color: #7A5B8A; }
+
+        .insight-top-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-bottom: 10px;
+        }
+        .insight-category-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 4px 11px 4px 8px;
+          border-radius: 999px;
+          font-size: 0.68rem;
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+        }
+        .insight-category-badge.revenue {
+          background: rgba(79,95,82,0.10);
+          color: #4F5F52;
+          border: 1px solid rgba(79,95,82,0.2);
+        }
+        .insight-category-badge.orders {
+          background: rgba(212,160,61,0.12);
+          color: #92670a;
+          border: 1px solid rgba(212,160,61,0.25);
+        }
+        .insight-category-badge.inventory {
+          background: rgba(199,91,91,0.10);
+          color: #b91c1c;
+          border: 1px solid rgba(199,91,91,0.22);
+        }
+        .insight-category-badge.operations {
+          background: rgba(122,91,138,0.10);
+          color: #6b4c7a;
+          border: 1px solid rgba(122,91,138,0.22);
+        }
+
+        .insight-summary {
+          font-size: 0.88rem;
+          color: ${SAGE};
+          font-weight: 500;
+          line-height: 1.55;
+          margin-bottom: 10px;
+        }
+        .insight-why {
+          font-size: 0.82rem;
+          color: #6b7280;
+          line-height: 1.55;
+          margin-bottom: 12px;
+          padding: 10px 12px;
+          background: rgba(166,162,154,0.07);
+          border-radius: 10px;
+          border: 1px solid rgba(166,162,154,0.14);
+        }
+        .insight-why strong {
+          color: ${SAGE};
+          font-weight: 700;
+        }
+        .insight-recommendation {
+          display: flex;
+          align-items: flex-start;
+          gap: 9px;
+          background: linear-gradient(135deg, rgba(52,196,104,0.12), rgba(52,196,104,0.05));
+          border: 1px solid rgba(52,196,104,0.28);
+          border-radius: 12px;
+          padding: 11px 14px;
+          font-size: 0.83rem;
+          color: #166534;
+          line-height: 1.5;
+          font-weight: 500;
+        }
+        .insight-recommendation strong {
+          font-weight: 800;
+          color: #14532d;
+        }
       `}</style>
 
       <div className="grain-overlay" />
@@ -530,6 +800,57 @@ export default function DashboardOverview() {
             );
           })}
         </div>
+
+        {/* ── Insights ── */}
+        {insights.length > 0 && (
+          <div className="insights-panel fade-in-2">
+            <div className="insights-header">
+              <div className="insights-header-left">
+                <div className="insights-header-icon">
+                  <Sparkles size={17} color="#fff" />
+                </div>
+                <div>
+                  <h3 className="insights-title">Insights</h3>
+                  <p className="insights-subtitle">
+                    A plain-language summary of your dashboard, with reasons and recommendations
+                  </p>
+                </div>
+              </div>
+              <span className="insights-count-pill">{insights.length} categories</span>
+            </div>
+
+            <div className="insights-scroll">
+              {insights.map((item, idx) => {
+                const catKey = (item.category || '').toLowerCase();
+                const CatIcon =
+                  catKey === 'revenue' ? TrendingUp
+                  : catKey === 'orders' ? ShoppingBag
+                  : catKey === 'inventory' ? Box
+                  : AlertTriangle;
+                return (
+                  <div key={idx} className={`insight-item ${catKey}`}>
+                    <div className="insight-top-row">
+                      <span className={`insight-category-badge ${catKey}`}>
+                        <CatIcon size={13} />
+                        {item.category}
+                      </span>
+                    </div>
+                    <p className="insight-summary">{item.summary}</p>
+                    <p className="insight-why">
+                      <strong>Why:</strong> {item.why}
+                    </p>
+                    <div className="insight-recommendation">
+                      <Sparkles size={15} style={{ color: '#166534', flexShrink: 0, marginTop: 2 }} />
+                      <span>
+                        <strong>Recommendation:</strong> {item.recommendation}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* ── Charts Row ── */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6 fade-in-2">

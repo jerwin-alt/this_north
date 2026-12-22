@@ -4,13 +4,13 @@
 import { Canvas, useFrame, useThree, useLoader } from '@react-three/fiber/native';
 import * as THREE from 'three';
 
+
 import { Image as RNImage } from 'react-native';
 
 
 // import { captureRef } from 'react-native-view-shot';
 import { SvgUri } from 'react-native-svg';
 
-// import { PanResponder } from 'react-native'; // Ensure this is added to your react-native imports
 
 import React, { useState, useEffect, useRef, useCallback, useMemo  } from 'react';
 import {
@@ -28,10 +28,15 @@ import {
   StyleSheet,
   LayoutChangeEvent,
   Platform,
+  KeyboardAvoidingView,
+  PanResponder,
+  BackHandler,
 } from 'react-native';
+import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js';
+import { FontLoader } from 'three/examples/jsm/loaders/FontLoader.js';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { GestureHandlerRootView, GestureDetector, Gesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -53,6 +58,7 @@ import {
   type CakeShape,
 } from '@/constants/cakeBase';
 import * as ImagePicker from 'expo-image-picker';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 
 // Polyfill for React Three Fiber on React Native
@@ -121,6 +127,788 @@ const BASE_CAKE_PRICE = 850;
 const DECORATION_IMAGES: Record<string, any> = {
   strawberry: require('@/assets/images/CUSTOMIZE_CAKE5.jpg'),
 };
+
+
+
+const getCakeDraftStorageKey = (userId?: number | string | null) =>
+  `cake_customization_draft_${userId ?? 'guest'}`;
+
+
+const MAX_CUSTOM_TEXT_LENGTH = 30;
+
+const CUSTOM_TEXT_FONTS = [
+  {
+    id: 'elegant',
+    label: 'Elegant Script',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/optimer_regular.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/optimer_regular.typeface.json',
+    previewStyle: { fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontStyle: 'italic' as const },
+  },
+  {
+    id: 'serif',
+    label: 'Classic Serif',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/gentilis_regular.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/gentilis_regular.typeface.json',
+    previewStyle: { fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
+  },
+  {
+    id: 'sans',
+    label: 'Modern Sans Serif',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/helvetiker_regular.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/helvetiker_regular.typeface.json',
+    previewStyle: { fontFamily: Platform.OS === 'ios' ? 'Helvetica' : 'sans-serif' },
+  },
+  {
+    id: 'bold',
+    label: 'Bold',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/helvetiker_bold.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/helvetiker_bold.typeface.json',
+    previewStyle: { fontWeight: '800' as const },
+  },
+  {
+    id: 'rounded',
+    label: 'Rounded',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/droid/droid_sans_regular.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/droid/droid_sans_regular.typeface.json',
+    previewStyle: { fontWeight: '600' as const },
+  },
+  {
+    id: 'handwritten',
+    label: 'Handwritten',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/droid/droid_serif_regular.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/droid/droid_serif_regular.typeface.json',
+    previewStyle: { fontStyle: 'italic' as const },
+  },
+  {
+    id: 'decorative',
+    label: 'Decorative',
+    url: 'https://unpkg.com/three@0.160.0/examples/fonts/optimer_bold.typeface.json',
+    fallbackUrl: 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/optimer_bold.typeface.json',
+    previewStyle: { fontWeight: '800' as const, letterSpacing: 1 },
+  },
+];
+
+const CUSTOM_TEXT_COLORS = [
+  { label: 'Cream', value: '#FFF8E7' },
+  { label: 'White', value: '#FFFFFF' },
+  { label: 'Chocolate', value: '#5D3A1A' },
+  { label: 'Pink', value: '#F4A6B8' },
+  { label: 'Gold', value: '#D4A03D' },
+  { label: 'Red', value: '#C81E1E' },
+  { label: 'Blue', value: '#3B82F6' },
+  { label: 'Green', value: '#2A9D8F' },
+];
+
+// Module-level font cache so geometries/styles reuse loaded typeface fonts
+// Module-level font cache so geometries/styles reuse loaded typeface fonts
+const typefaceFontCache: Record<string, any> = {};
+const typefaceLoadingPromises: Record<string, Promise<any | null> | undefined> = {};
+
+const loadTypefaceFont = async (fontStyleId: string): Promise<any | null> => {
+  const cached = typefaceFontCache[fontStyleId];
+  if (cached) return cached;
+
+  const inFlight = typefaceLoadingPromises[fontStyleId];
+  if (inFlight) return inFlight;
+
+  const def = CUSTOM_TEXT_FONTS.find((f) => f.id === fontStyleId) || CUSTOM_TEXT_FONTS[2];
+  const urls = [def.url, def.fallbackUrl].filter(Boolean);
+
+  const promise = (async () => {
+    for (const url of urls) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const loader = new FontLoader();
+        const font = loader.parse(json);
+        typefaceFontCache[fontStyleId] = font;
+        return font;
+      } catch (err) {
+        console.warn('[CustomText] Failed to load font:', url, err);
+      }
+    }
+    return null;
+  })();
+
+  typefaceLoadingPromises[fontStyleId] = promise;
+  return promise;
+};
+
+// Procedural 5x7 block fallback glyphs so 3D text still renders with true 3D depth
+// even if remote typeface JSON cannot be fetched (offline / network failure).
+const FALLBACK_GLYPHS: Record<string, string[]> = {
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01111', '10000', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '10000', '11110', '00001', '00001', '11110'],
+  '6': ['01110', '10000', '10000', '11110', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
+  '!': ['00100', '00100', '00100', '00100', '00100', '00000', '00100'],
+  '?': ['01110', '10001', '00001', '00010', '00100', '00000', '00100'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '00110', '00110'],
+  ',': ['00000', '00000', '00000', '00000', '00110', '00100', '01000'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '&': ['01100', '10010', '10100', '01000', '10101', '10010', '01101'],
+  "'": ['00100', '00100', '00000', '00000', '00000', '00000', '00000'],
+  ':': ['00000', '00110', '00110', '00000', '00110', '00110', '00000'],
+};
+
+
+// ─────────────────────────────────────────────────────────────
+// PREMADE CAKE DESIGNS — 5 designs × 1/2/3-tier versions (15)
+// All decoration names & icing names match the existing /design-elements catalog.
+// Coordinates use the existing canonical 0..400 space.
+// ─────────────────────────────────────────────────────────────
+type PremadeDecorationSpec = {
+  elementName: string;
+  tierIndex: number;
+  isTopPlacement: boolean;
+  x: number;
+  y: number;
+  scale?: number;
+  rotation?: number;
+};
+
+type PremadeIcingSpec = {
+  elementName: string;
+  tierIndex: number;
+};
+
+type PremadeVersion = {
+  tierCount: 1 | 2 | 3;
+  shape?: CakeShape;
+  icings: PremadeIcingSpec[];
+  decorations: PremadeDecorationSpec[];
+};
+
+type PremadeDesign = {
+  id: string;
+  name: string;
+  description: string;
+  accent: string;
+  versions: Record<1 | 2 | 3, PremadeVersion>;
+};
+
+// Compact helpers to keep the 15 configurations readable & maintainable
+const PDec = (
+  elementName: string,
+  tierIndex: number,
+  isTopPlacement: boolean,
+  x: number,
+  y: number,
+  scale = 1.4,
+  rotation = 0,
+): PremadeDecorationSpec => ({
+  elementName,
+  tierIndex,
+  isTopPlacement,
+  x,
+  y,
+  scale,
+  rotation,
+});
+
+const PIcing = (elementName: string, tierIndex: number): PremadeIcingSpec => ({
+  elementName,
+  tierIndex,
+});
+
+const PREMADE_CAKE_DESIGNS: PremadeDesign[] = [
+  // ── DESIGN 1 — ELEGANT FLORAL CAKE ──
+  {
+    id: 'elegant-floral',
+    name: 'Elegant Floral Cake',
+    description: 'Balanced flowers and pearl accents with creamy vanilla frosting — ideal for celebrations.',
+    accent: '#6B7F6E',
+    versions: {
+      1: {
+        tierCount: 1,
+        shape: 'round',
+        icings: [PIcing('Vanilla Side Frosting', 0), PIcing('Vanilla Top Frosting', 0)],
+        decorations: [
+          // Top ring
+          PDec('Flower', 0, true, 200, 90, 1.5),
+          PDec('Flower', 0, true, 310, 200, 1.5),
+          PDec('Flower', 0, true, 200, 310, 1.5),
+          PDec('Flower', 0, true, 90, 200, 1.5),
+          PDec('Sugar Pearls', 0, true, 200, 200, 1.2),
+          PDec('Sugar Pearls', 0, true, 160, 160, 1.0),
+          PDec('Sugar Pearls', 0, true, 240, 160, 1.0),
+          PDec('Sugar Pearls', 0, true, 160, 240, 1.0),
+          PDec('Sugar Pearls', 0, true, 240, 240, 1.0),
+          // Side
+          PDec('Flower', 0, false, 50, 200, 1.4),
+          PDec('Flower', 0, false, 150, 200, 1.4),
+          PDec('Flower', 0, false, 250, 200, 1.4),
+          PDec('Flower', 0, false, 350, 200, 1.4),
+          PDec('Fondant Leaf', 0, false, 100, 240, 1.2),
+          PDec('Fondant Leaf', 0, false, 200, 240, 1.2),
+          PDec('Fondant Leaf', 0, false, 300, 240, 1.2),
+        ],
+      },
+      2: {
+        tierCount: 2,
+        shape: 'round',
+        icings: [
+          PIcing('Vanilla Side Frosting', 0),
+          PIcing('Vanilla Top Frosting', 0),
+          PIcing('Vanilla Side Frosting', 1),
+          PIcing('Strawberry Top Frosting', 1),
+        ],
+        decorations: [
+          // Bottom tier side
+          PDec('Flower', 0, false, 60, 200, 1.4),
+          PDec('Flower', 0, false, 180, 200, 1.4),
+          PDec('Flower', 0, false, 300, 200, 1.4),
+          PDec('Fondant Leaf', 0, false, 120, 240, 1.2),
+          PDec('Fondant Leaf', 0, false, 240, 240, 1.2),
+          // Bottom tier top outer ring (visible around upper tier)
+          PDec('Sugar Pearls', 0, true, 200, 30, 1.0),
+          PDec('Sugar Pearls', 0, true, 370, 200, 1.0),
+          PDec('Sugar Pearls', 0, true, 200, 370, 1.0),
+          PDec('Sugar Pearls', 0, true, 30, 200, 1.0),
+          // Top tier side
+          PDec('Flower', 1, false, 80, 200, 1.4),
+          PDec('Flower', 1, false, 280, 200, 1.4),
+          PDec('Fondant Leaf', 1, false, 180, 240, 1.2),
+          // Top tier top
+          PDec('Flower', 1, true, 200, 110, 1.4),
+          PDec('Flower', 1, true, 285, 230, 1.4),
+          PDec('Flower', 1, true, 115, 230, 1.4),
+          PDec('Sugar Pearls', 1, true, 200, 205, 1.2),
+          PDec('Sugar Pearls', 1, true, 160, 160, 1.0),
+          PDec('Sugar Pearls', 1, true, 240, 160, 1.0),
+        ],
+      },
+      3: {
+        tierCount: 3,
+        shape: 'round',
+        icings: [
+          PIcing('Vanilla Side Frosting', 0),
+          PIcing('Vanilla Top Frosting', 0),
+          PIcing('Vanilla Side Frosting', 1),
+          PIcing('Vanilla Top Frosting', 1),
+          PIcing('Strawberry Side Frosting', 2),
+          PIcing('Strawberry Top Frosting', 2),
+        ],
+        decorations: [
+          // Bottom tier
+          PDec('Flower', 0, false, 50, 200, 1.4),
+          PDec('Flower', 0, false, 170, 200, 1.4),
+          PDec('Flower', 0, false, 290, 200, 1.4),
+          PDec('Fondant Leaf', 0, false, 110, 240, 1.2),
+          PDec('Fondant Leaf', 0, false, 230, 240, 1.2),
+          PDec('Sugar Pearls', 0, true, 200, 25, 1.0),
+          PDec('Sugar Pearls', 0, true, 375, 200, 1.0),
+          PDec('Sugar Pearls', 0, true, 200, 375, 1.0),
+          PDec('Sugar Pearls', 0, true, 25, 200, 1.0),
+          // Middle tier
+          PDec('Flower', 1, false, 100, 200, 1.4),
+          PDec('Flower', 1, false, 300, 200, 1.4),
+          PDec('Fondant Leaf', 1, false, 200, 240, 1.2),
+          PDec('Sugar Pearls', 1, true, 200, 45, 1.0),
+          PDec('Sugar Pearls', 1, true, 355, 200, 1.0),
+          PDec('Sugar Pearls', 1, true, 200, 355, 1.0),
+          PDec('Sugar Pearls', 1, true, 45, 200, 1.0),
+          // Top tier
+          PDec('Flower', 2, true, 200, 110, 1.4),
+          PDec('Flower', 2, true, 285, 230, 1.4),
+          PDec('Flower', 2, true, 115, 230, 1.4),
+          PDec('Sugar Pearls', 2, true, 200, 205, 1.2),
+          PDec('Sugar Pearls', 2, true, 160, 160, 1.0),
+          PDec('Sugar Pearls', 2, true, 240, 160, 1.0),
+          PDec('Sugar Pearls', 2, true, 160, 245, 1.0),
+          PDec('Sugar Pearls', 2, true, 240, 245, 1.0),
+          PDec('Flower', 2, false, 180, 200, 1.4),
+          PDec('Fondant Leaf', 2, false, 80, 240, 1.2),
+          PDec('Fondant Leaf', 2, false, 280, 240, 1.2),
+        ],
+      },
+    },
+  },
+
+  // ── DESIGN 2 — STRAWBERRY CELEBRATION CAKE ──
+  {
+    id: 'strawberry-celebration',
+    name: 'Strawberry Celebration Cake',
+    description: 'Festive strawberry arrangements with strawberry frosting and pearl accents.',
+    accent: '#F4A6B8',
+    versions: {
+      1: {
+        tierCount: 1,
+        shape: 'round',
+        icings: [PIcing('Strawberry Side Frosting', 0), PIcing('Strawberry Top Frosting', 0)],
+        decorations: [
+          // Top ring
+          PDec('Strawberry', 0, true, 200, 85, 1.5),
+          PDec('Strawberry', 0, true, 300, 140, 1.5),
+          PDec('Strawberry', 0, true, 300, 260, 1.5),
+          PDec('Strawberry', 0, true, 200, 315, 1.5),
+          PDec('Strawberry', 0, true, 100, 260, 1.5),
+          PDec('Strawberry', 0, true, 100, 140, 1.5),
+          PDec('Sugar Pearls', 0, true, 200, 200, 1.1),
+          PDec('Sugar Pearls', 0, true, 170, 170, 0.9),
+          PDec('Sugar Pearls', 0, true, 230, 170, 0.9),
+          PDec('Sugar Pearls', 0, true, 170, 230, 0.9),
+          PDec('Sugar Pearls', 0, true, 230, 230, 0.9),
+          // Side
+          PDec('Strawberry', 0, false, 50, 200, 1.4),
+          PDec('Strawberry', 0, false, 150, 200, 1.4),
+          PDec('Strawberry', 0, false, 250, 200, 1.4),
+          PDec('Strawberry', 0, false, 350, 200, 1.4),
+          PDec('Sugar Pearls', 0, false, 100, 250, 0.9),
+          PDec('Sugar Pearls', 0, false, 200, 250, 0.9),
+          PDec('Sugar Pearls', 0, false, 300, 250, 0.9),
+        ],
+      },
+      2: {
+        tierCount: 2,
+        shape: 'round',
+        icings: [
+          PIcing('Strawberry Side Frosting', 0),
+          PIcing('Strawberry Top Frosting', 0),
+          PIcing('Strawberry Side Frosting', 1),
+          PIcing('Strawberry Top Frosting', 1),
+        ],
+        decorations: [
+          // Bottom tier
+          PDec('Strawberry', 0, false, 40, 200, 1.4),
+          PDec('Strawberry', 0, false, 140, 200, 1.4),
+          PDec('Strawberry', 0, false, 240, 200, 1.4),
+          PDec('Strawberry', 0, false, 340, 200, 1.4),
+          PDec('Strawberry', 0, true, 200, 55, 1.4),
+          PDec('Strawberry', 0, true, 345, 200, 1.4),
+          PDec('Strawberry', 0, true, 200, 345, 1.4),
+          PDec('Strawberry', 0, true, 55, 200, 1.4),
+          // Top tier
+          PDec('Strawberry', 1, false, 60, 200, 1.4),
+          PDec('Strawberry', 1, false, 200, 200, 1.4),
+          PDec('Strawberry', 1, false, 340, 200, 1.4),
+          PDec('Strawberry', 1, true, 200, 110, 1.4),
+          PDec('Strawberry', 1, true, 290, 200, 1.4),
+          PDec('Strawberry', 1, true, 200, 290, 1.4),
+          PDec('Strawberry', 1, true, 110, 200, 1.4),
+          PDec('Sugar Pearls', 1, true, 200, 200, 1.1),
+        ],
+      },
+      3: {
+        tierCount: 3,
+        shape: 'round',
+        icings: [
+          PIcing('Strawberry Side Frosting', 0),
+          PIcing('Strawberry Top Frosting', 0),
+          PIcing('Strawberry Side Frosting', 1),
+          PIcing('Strawberry Top Frosting', 1),
+          PIcing('Strawberry Side Frosting', 2),
+          PIcing('Strawberry Top Frosting', 2),
+        ],
+        decorations: [
+          // Bottom tier
+          PDec('Strawberry', 0, false, 0, 200, 1.4),
+          PDec('Strawberry', 0, false, 80, 200, 1.4),
+          PDec('Strawberry', 0, false, 160, 200, 1.4),
+          PDec('Strawberry', 0, false, 240, 200, 1.4),
+          PDec('Strawberry', 0, false, 320, 200, 1.4),
+          PDec('Strawberry', 0, true, 200, 30, 1.4),
+          PDec('Strawberry', 0, true, 370, 200, 1.4),
+          PDec('Strawberry', 0, true, 200, 370, 1.4),
+          PDec('Strawberry', 0, true, 30, 200, 1.4),
+          // Middle tier
+          PDec('Strawberry', 1, false, 50, 200, 1.4),
+          PDec('Strawberry', 1, false, 150, 200, 1.4),
+          PDec('Strawberry', 1, false, 250, 200, 1.4),
+          PDec('Strawberry', 1, false, 350, 200, 1.4),
+          PDec('Strawberry', 1, true, 200, 45, 1.4),
+          PDec('Strawberry', 1, true, 355, 200, 1.4),
+          PDec('Strawberry', 1, true, 200, 355, 1.4),
+          PDec('Strawberry', 1, true, 45, 200, 1.4),
+          // Top tier
+          PDec('Strawberry', 2, false, 60, 200, 1.4),
+          PDec('Strawberry', 2, false, 200, 200, 1.4),
+          PDec('Strawberry', 2, false, 340, 200, 1.4),
+          PDec('Strawberry', 2, true, 200, 110, 1.4),
+          PDec('Strawberry', 2, true, 290, 200, 1.4),
+          PDec('Strawberry', 2, true, 200, 290, 1.4),
+          PDec('Strawberry', 2, true, 110, 200, 1.4),
+          PDec('Sugar Pearls', 2, true, 200, 200, 1.1),
+        ],
+      },
+    },
+  },
+
+  // ── DESIGN 3 — CHERRY DELIGHT CAKE ──
+  {
+    id: 'cherry-delight',
+    name: 'Cherry Delight Cake',
+    description: 'Rich chocolate and vanilla frosting paired with cherries and chocolate pieces.',
+    accent: '#9B111E',
+    versions: {
+      1: {
+        tierCount: 1,
+        shape: 'round',
+        icings: [PIcing('Chocolate Side Frosting', 0), PIcing('Vanilla Top Frosting', 0)],
+        decorations: [
+          PDec('Cherry', 0, true, 200, 95, 1.5),
+          PDec('Cherry', 0, true, 295, 165, 1.5),
+          PDec('Cherry', 0, true, 260, 280, 1.5),
+          PDec('Cherry', 0, true, 140, 280, 1.5),
+          PDec('Cherry', 0, true, 105, 165, 1.5),
+          PDec('Chocolate Piece', 0, true, 170, 200, 1.2),
+          PDec('Chocolate Piece', 0, true, 230, 200, 1.2),
+          PDec('Chocolate Piece', 0, true, 200, 245, 1.2),
+          PDec('Cherry', 0, false, 60, 200, 1.4),
+          PDec('Cherry', 0, false, 160, 200, 1.4),
+          PDec('Cherry', 0, false, 260, 200, 1.4),
+          PDec('Cherry', 0, false, 360, 200, 1.4),
+          PDec('Chocolate Piece', 0, false, 110, 240, 1.2),
+          PDec('Chocolate Piece', 0, false, 310, 240, 1.2),
+        ],
+      },
+      2: {
+        tierCount: 2,
+        shape: 'round',
+        icings: [
+          PIcing('Chocolate Side Frosting', 0),
+          PIcing('Chocolate Top Frosting', 0),
+          PIcing('Vanilla Side Frosting', 1),
+          PIcing('Vanilla Top Frosting', 1),
+        ],
+        decorations: [
+          PDec('Cherry', 0, false, 50, 200, 1.4),
+          PDec('Cherry', 0, false, 150, 200, 1.4),
+          PDec('Cherry', 0, false, 250, 200, 1.4),
+          PDec('Cherry', 0, false, 350, 200, 1.4),
+          PDec('Chocolate Piece', 0, false, 100, 235, 1.2),
+          PDec('Chocolate Piece', 0, false, 300, 235, 1.2),
+          PDec('Cherry', 0, true, 200, 55, 1.4),
+          PDec('Cherry', 0, true, 345, 200, 1.4),
+          PDec('Cherry', 0, true, 200, 345, 1.4),
+          PDec('Cherry', 0, true, 55, 200, 1.4),
+          PDec('Cherry', 1, true, 200, 110, 1.4),
+          PDec('Cherry', 1, true, 290, 200, 1.4),
+          PDec('Cherry', 1, true, 200, 290, 1.4),
+          PDec('Cherry', 1, true, 110, 200, 1.4),
+          PDec('Chocolate Piece', 1, true, 200, 200, 1.2),
+          PDec('Cherry', 1, false, 60, 200, 1.4),
+          PDec('Cherry', 1, false, 340, 200, 1.4),
+        ],
+      },
+      3: {
+        tierCount: 3,
+        shape: 'round',
+        icings: [
+          PIcing('Chocolate Side Frosting', 0),
+          PIcing('Chocolate Top Frosting', 0),
+          PIcing('Vanilla Side Frosting', 1),
+          PIcing('Vanilla Top Frosting', 1),
+          PIcing('Vanilla Side Frosting', 2),
+          PIcing('Vanilla Top Frosting', 2),
+        ],
+        decorations: [
+          PDec('Cherry', 0, false, 40, 200, 1.4),
+          PDec('Cherry', 0, false, 140, 200, 1.4),
+          PDec('Cherry', 0, false, 240, 200, 1.4),
+          PDec('Cherry', 0, false, 340, 200, 1.4),
+          PDec('Chocolate Piece', 0, false, 90, 235, 1.2),
+          PDec('Chocolate Piece', 0, false, 290, 235, 1.2),
+          PDec('Cherry', 0, true, 200, 30, 1.4),
+          PDec('Cherry', 0, true, 370, 200, 1.4),
+          PDec('Cherry', 0, true, 200, 370, 1.4),
+          PDec('Cherry', 0, true, 30, 200, 1.4),
+          PDec('Cherry', 1, false, 60, 200, 1.4),
+          PDec('Cherry', 1, false, 160, 200, 1.4),
+          PDec('Cherry', 1, false, 260, 200, 1.4),
+          PDec('Cherry', 1, false, 360, 200, 1.4),
+          PDec('Chocolate Piece', 1, false, 110, 235, 1.2),
+          PDec('Chocolate Piece', 1, false, 310, 235, 1.2),
+          PDec('Cherry', 1, true, 200, 45, 1.4),
+          PDec('Cherry', 1, true, 355, 200, 1.4),
+          PDec('Cherry', 1, true, 200, 355, 1.4),
+          PDec('Cherry', 1, true, 45, 200, 1.4),
+          PDec('Cherry', 2, true, 200, 110, 1.4),
+          PDec('Cherry', 2, true, 285, 230, 1.4),
+          PDec('Cherry', 2, true, 115, 230, 1.4),
+          PDec('Chocolate Piece', 2, true, 200, 205, 1.2),
+          PDec('Cherry', 2, false, 100, 200, 1.4),
+          PDec('Cherry', 2, false, 300, 200, 1.4),
+        ],
+      },
+    },
+  },
+
+  // ── DESIGN 4 — COLORFUL PARTY CAKE ──
+  {
+    id: 'colorful-party',
+    name: 'Colorful Party Cake',
+    description: 'Playful mix of sprinkles, macarons, candles, and berries for a festive look.',
+    accent: '#3B82F6',
+    versions: {
+      1: {
+        tierCount: 1,
+        shape: 'round',
+        icings: [PIcing('Vanilla Side Frosting', 0), PIcing('Strawberry Top Frosting', 0)],
+        decorations: [
+          PDec('Sprinkles', 0, true, 200, 90, 1.4),
+          PDec('Sprinkles', 0, true, 285, 120, 1.4),
+          PDec('Sprinkles', 0, true, 320, 200, 1.4),
+          PDec('Sprinkles', 0, true, 285, 280, 1.4),
+          PDec('Sprinkles', 0, true, 200, 310, 1.4),
+          PDec('Sprinkles', 0, true, 115, 280, 1.4),
+          PDec('Sprinkles', 0, true, 80, 200, 1.4),
+          PDec('Sprinkles', 0, true, 115, 120, 1.4),
+          PDec('Macaron', 0, true, 200, 115, 1.4),
+          PDec('Macaron', 0, true, 280, 245, 1.4),
+          PDec('Macaron', 0, true, 120, 245, 1.4),
+          PDec('Candle', 0, true, 200, 200, 1.3),
+          PDec('Sprinkles', 0, false, 50, 250, 1.3),
+          PDec('Sprinkles', 0, false, 150, 250, 1.3),
+          PDec('Sprinkles', 0, false, 250, 250, 1.3),
+          PDec('Sprinkles', 0, false, 350, 250, 1.3),
+          PDec('Blueberry', 0, false, 100, 180, 1.3),
+          PDec('Blueberry', 0, false, 200, 180, 1.3),
+          PDec('Blueberry', 0, false, 300, 180, 1.3),
+          PDec('Macaron', 0, false, 80, 200, 1.3),
+          PDec('Macaron', 0, false, 320, 200, 1.3),
+        ],
+      },
+      2: {
+        tierCount: 2,
+        shape: 'round',
+        icings: [
+          PIcing('Vanilla Side Frosting', 0),
+          PIcing('Vanilla Top Frosting', 0),
+          PIcing('Strawberry Side Frosting', 1),
+          PIcing('Strawberry Top Frosting', 1),
+        ],
+        decorations: [
+          PDec('Sprinkles', 0, false, 40, 240, 1.3),
+          PDec('Sprinkles', 0, false, 120, 240, 1.3),
+          PDec('Sprinkles', 0, false, 200, 240, 1.3),
+          PDec('Sprinkles', 0, false, 280, 240, 1.3),
+          PDec('Sprinkles', 0, false, 360, 240, 1.3),
+          PDec('Blueberry', 0, false, 80, 180, 1.3),
+          PDec('Blueberry', 0, false, 240, 180, 1.3),
+          PDec('Macaron', 0, false, 160, 200, 1.3),
+          PDec('Macaron', 0, false, 320, 200, 1.3),
+          PDec('Sprinkles', 0, true, 200, 55, 1.3),
+          PDec('Sprinkles', 0, true, 345, 200, 1.3),
+          PDec('Sprinkles', 0, true, 200, 345, 1.3),
+          PDec('Sprinkles', 0, true, 55, 200, 1.3),
+          PDec('Macaron', 1, true, 200, 110, 1.4),
+          PDec('Macaron', 1, true, 285, 230, 1.4),
+          PDec('Macaron', 1, true, 115, 230, 1.4),
+          PDec('Candle', 1, true, 200, 205, 1.3),
+          PDec('Sprinkles', 1, true, 160, 150, 1.3),
+          PDec('Sprinkles', 1, true, 240, 150, 1.3),
+          PDec('Sprinkles', 1, true, 160, 260, 1.3),
+          PDec('Sprinkles', 1, true, 240, 260, 1.3),
+          PDec('Sprinkles', 1, false, 100, 240, 1.3),
+          PDec('Sprinkles', 1, false, 300, 240, 1.3),
+          PDec('Blueberry', 1, false, 200, 180, 1.3),
+        ],
+      },
+      3: {
+        tierCount: 3,
+        shape: 'round',
+        icings: [
+          PIcing('Strawberry Side Frosting', 0),
+          PIcing('Vanilla Top Frosting', 0),
+          PIcing('Vanilla Side Frosting', 1),
+          PIcing('Strawberry Top Frosting', 1),
+          PIcing('Vanilla Side Frosting', 2),
+          PIcing('Strawberry Top Frosting', 2),
+        ],
+        decorations: [
+          // Bottom tier
+          PDec('Sprinkles', 0, false, 30, 240, 1.3),
+          PDec('Sprinkles', 0, false, 110, 240, 1.3),
+          PDec('Sprinkles', 0, false, 190, 240, 1.3),
+          PDec('Sprinkles', 0, false, 270, 240, 1.3),
+          PDec('Sprinkles', 0, false, 350, 240, 1.3),
+          PDec('Macaron', 0, false, 70, 200, 1.3),
+          PDec('Macaron', 0, false, 230, 200, 1.3),
+          PDec('Macaron', 0, false, 330, 200, 1.3),
+          PDec('Blueberry', 0, false, 150, 170, 1.3),
+          PDec('Blueberry', 0, false, 290, 170, 1.3),
+          PDec('Sprinkles', 0, true, 200, 30, 1.3),
+          PDec('Sprinkles', 0, true, 370, 200, 1.3),
+          PDec('Sprinkles', 0, true, 200, 370, 1.3),
+          PDec('Sprinkles', 0, true, 30, 200, 1.3),
+          // Middle tier
+          PDec('Sprinkles', 1, false, 50, 240, 1.3),
+          PDec('Sprinkles', 1, false, 150, 240, 1.3),
+          PDec('Sprinkles', 1, false, 250, 240, 1.3),
+          PDec('Sprinkles', 1, false, 350, 240, 1.3),
+          PDec('Blueberry', 1, false, 100, 180, 1.3),
+          PDec('Blueberry', 1, false, 300, 180, 1.3),
+          PDec('Sprinkles', 1, true, 200, 45, 1.3),
+          PDec('Sprinkles', 1, true, 355, 200, 1.3),
+          PDec('Sprinkles', 1, true, 200, 355, 1.3),
+          PDec('Sprinkles', 1, true, 45, 200, 1.3),
+          // Top tier
+          PDec('Macaron', 2, true, 200, 110, 1.4),
+          PDec('Macaron', 2, true, 285, 230, 1.4),
+          PDec('Macaron', 2, true, 115, 230, 1.4),
+          PDec('Candle', 2, true, 200, 205, 1.3),
+          PDec('Sprinkles', 2, true, 160, 150, 1.3),
+          PDec('Sprinkles', 2, true, 240, 150, 1.3),
+          PDec('Sprinkles', 2, true, 160, 260, 1.3),
+          PDec('Sprinkles', 2, true, 240, 260, 1.3),
+          PDec('Sprinkles', 2, false, 100, 240, 1.3),
+          PDec('Sprinkles', 2, false, 300, 240, 1.3),
+        ],
+      },
+    },
+  },
+
+  // ── DESIGN 5 — CLASSIC LUXURY CAKE ──
+  {
+    id: 'classic-luxury',
+    name: 'Classic Luxury Cake',
+    description: 'Minimal chocolate design with sugar pearls, fondant florals, and chocolate pieces.',
+    accent: '#5D3A1A',
+    versions: {
+      1: {
+        tierCount: 1,
+        shape: 'round',
+        icings: [PIcing('Chocolate Side Frosting', 0), PIcing('Chocolate Top Frosting', 0)],
+        decorations: [
+          PDec('Sugar Pearls', 0, true, 200, 80, 1.2),
+          PDec('Sugar Pearls', 0, true, 304, 140, 1.2),
+          PDec('Sugar Pearls', 0, true, 304, 260, 1.2),
+          PDec('Sugar Pearls', 0, true, 200, 320, 1.2),
+          PDec('Sugar Pearls', 0, true, 96, 260, 1.2),
+          PDec('Sugar Pearls', 0, true, 96, 140, 1.2),
+          PDec('Fondant Flower', 0, true, 200, 200, 1.5),
+          PDec('Fondant Leaf', 0, true, 160, 235, 1.2),
+          PDec('Fondant Leaf', 0, true, 240, 235, 1.2),
+          PDec('Chocolate Piece', 0, true, 155, 165, 1.2),
+          PDec('Chocolate Piece', 0, true, 245, 165, 1.2),
+          PDec('Sugar Pearls', 0, false, 50, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 150, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 250, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 350, 260, 1.1),
+          PDec('Fondant Flower', 0, false, 100, 200, 1.3),
+          PDec('Fondant Flower', 0, false, 300, 200, 1.3),
+          PDec('Fondant Leaf', 0, false, 200, 200, 1.2),
+        ],
+      },
+      2: {
+        tierCount: 2,
+        shape: 'round',
+        icings: [
+          PIcing('Chocolate Side Frosting', 0),
+          PIcing('Chocolate Top Frosting', 0),
+          PIcing('Chocolate Side Frosting', 1),
+          PIcing('Chocolate Top Frosting', 1),
+        ],
+        decorations: [
+          PDec('Sugar Pearls', 0, false, 40, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 140, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 240, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 340, 260, 1.1),
+          PDec('Chocolate Piece', 0, false, 90, 200, 1.2),
+          PDec('Chocolate Piece', 0, false, 290, 200, 1.2),
+          PDec('Sugar Pearls', 0, true, 200, 55, 1.1),
+          PDec('Sugar Pearls', 0, true, 345, 200, 1.1),
+          PDec('Sugar Pearls', 0, true, 200, 345, 1.1),
+          PDec('Sugar Pearls', 0, true, 55, 200, 1.1),
+          PDec('Sugar Pearls', 1, true, 200, 110, 1.1),
+          PDec('Sugar Pearls', 1, true, 290, 200, 1.1),
+          PDec('Sugar Pearls', 1, true, 200, 290, 1.1),
+          PDec('Sugar Pearls', 1, true, 110, 200, 1.1),
+          PDec('Fondant Flower', 1, true, 200, 200, 1.4),
+          PDec('Sugar Pearls', 1, false, 100, 240, 1.1),
+          PDec('Sugar Pearls', 1, false, 300, 240, 1.1),
+          PDec('Fondant Leaf', 1, false, 200, 200, 1.2),
+        ],
+      },
+      3: {
+        tierCount: 3,
+        shape: 'round',
+        icings: [
+          PIcing('Chocolate Side Frosting', 0),
+          PIcing('Chocolate Top Frosting', 0),
+          PIcing('Chocolate Side Frosting', 1),
+          PIcing('Chocolate Top Frosting', 1),
+          PIcing('Chocolate Side Frosting', 2),
+          PIcing('Chocolate Top Frosting', 2),
+        ],
+        decorations: [
+          // Bottom tier
+          PDec('Sugar Pearls', 0, false, 30, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 110, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 190, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 270, 260, 1.1),
+          PDec('Sugar Pearls', 0, false, 350, 260, 1.1),
+          PDec('Fondant Leaf', 0, false, 70, 200, 1.2),
+          PDec('Fondant Leaf', 0, false, 230, 200, 1.2),
+          PDec('Fondant Leaf', 0, false, 330, 200, 1.2),
+          PDec('Chocolate Piece', 0, false, 150, 230, 1.2),
+          PDec('Chocolate Piece', 0, false, 290, 230, 1.2),
+          PDec('Sugar Pearls', 0, true, 200, 30, 1.1),
+          PDec('Sugar Pearls', 0, true, 370, 200, 1.1),
+          PDec('Sugar Pearls', 0, true, 200, 370, 1.1),
+          PDec('Sugar Pearls', 0, true, 30, 200, 1.1),
+          // Middle tier
+          PDec('Sugar Pearls', 1, false, 50, 260, 1.1),
+          PDec('Sugar Pearls', 1, false, 150, 260, 1.1),
+          PDec('Sugar Pearls', 1, false, 250, 260, 1.1),
+          PDec('Sugar Pearls', 1, false, 350, 260, 1.1),
+          PDec('Chocolate Piece', 1, false, 100, 200, 1.2),
+          PDec('Chocolate Piece', 1, false, 300, 200, 1.2),
+          PDec('Sugar Pearls', 1, true, 200, 45, 1.1),
+          PDec('Sugar Pearls', 1, true, 355, 200, 1.1),
+          PDec('Sugar Pearls', 1, true, 200, 355, 1.1),
+          PDec('Sugar Pearls', 1, true, 45, 200, 1.1),
+          // Top tier
+          PDec('Sugar Pearls', 2, true, 200, 110, 1.1),
+          PDec('Sugar Pearls', 2, true, 290, 200, 1.1),
+          PDec('Sugar Pearls', 2, true, 200, 290, 1.1),
+          PDec('Sugar Pearls', 2, true, 110, 200, 1.1),
+          PDec('Fondant Flower', 2, true, 200, 200, 1.5),
+          PDec('Fondant Leaf', 2, true, 160, 235, 1.2),
+          PDec('Fondant Leaf', 2, true, 240, 235, 1.2),
+          PDec('Sugar Pearls', 2, false, 100, 240, 1.1),
+          PDec('Sugar Pearls', 2, false, 300, 240, 1.1),
+          PDec('Fondant Flower', 2, false, 200, 200, 1.3),
+        ],
+      },
+    },
+  },
+];
 
 // Fallback remote URLs
 // DELETE the entire FALLBACK_URLS constant.
@@ -217,6 +1005,9 @@ interface DecorationElement {
   supports_color?: boolean;          // NEW
   color_parts?: string[] | null;     // NEW — e.g. ["petals", "center"]
   default_price: number;
+  stock_quantity?: number | null;
+  track_stock?: boolean;
+  is_active?: boolean;
 }
 
 interface PlacedDecoration {
@@ -227,11 +1018,18 @@ interface PlacedDecoration {
   scale?: number;
   rotation?: number;   // ← ADD (degrees, 0..360)
   color?: string | null;
-  colors?: Record<string, string>;
+  colors?: Record<string, any> | null;   // ← FIXED (was Record<string, string>)
   tierIndex?: number;
   isTopPlacement?: boolean;
   element: DecorationElement;
+  // Custom 3D Text metadata
+  customText?: string;
+  fontStyle?: string;
+  textPlacement?: 'top' | 'side';
+  textColor?: string;
 }
+
+
 
 interface CakeSize {
   id: number;
@@ -314,6 +1112,319 @@ const Piping = ({ shape, radius, yPos }: { shape: string, radius: number, yPos: 
 };
 
 
+
+
+// --- FALLBACK 3D BLOCK TEXT (offline / font-load-failure safe) ---
+const Fallback3DText = ({
+  text,
+  color,
+  scale,
+  depth,
+}: {
+  text: string;
+  color: string;
+  scale: number;
+  depth: number;
+}) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  const { cells, cellSize } = useMemo(() => {
+    const safeText = (text || '?').toUpperCase().slice(0, MAX_CUSTOM_TEXT_LENGTH);
+    const colsPerChar = 5;
+    const rows = 7;
+    const gap = 1;
+    const totalCols = safeText.length * (colsPerChar + gap);
+    const size = 0.055 * scale;
+    const pts: [number, number][] = [];
+
+    safeText.split('').forEach((ch, charIdx) => {
+      const glyph = FALLBACK_GLYPHS[ch] || FALLBACK_GLYPHS['?'];
+      const baseCol = charIdx * (colsPerChar + gap);
+      for (let r = 0; r < rows; r++) {
+        const rowStr = glyph[r] || '00000';
+        for (let c = 0; c < colsPerChar; c++) {
+          if (rowStr[c] === '1') {
+            const x = (baseCol + c - totalCols / 2) * size;
+            const y = (rows / 2 - r) * size;
+            pts.push([x, y]);
+          }
+        }
+      }
+    });
+
+    return { cells: pts, cellSize: size * 0.85 };
+  }, [text, scale]);
+
+  useEffect(() => {
+    if (!meshRef.current) return;
+    cells.forEach(([x, y], i) => {
+      dummy.position.set(x, y, depth * 0.5);
+      dummy.scale.set(cellSize, cellSize, depth);
+      dummy.updateMatrix();
+      meshRef.current!.setMatrixAt(i, dummy.matrix);
+    });
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  }, [cells, cellSize, depth, dummy]);
+
+  if (cells.length === 0) return null;
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined, undefined, cells.length]} raycast={() => null}>
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial color={color} roughness={0.35} metalness={0.05} />
+    </instancedMesh>
+  );
+};
+
+// --- CUSTOM 3D TEXT DECORATION ---
+const CustomTextDecoration3D = ({
+  dec,
+  shape,
+  currentRadius,
+  tierHeight,
+  onSelect,
+}: any) => {
+  const text = dec.customText || dec.element?.element_name || 'Happy Birthday';
+  const fontStyleId = dec.fontStyle || dec.colors?.__customText?.fontStyle || 'sans';
+  const isTop = dec.isTopPlacement ?? dec.textPlacement === 'top';
+  const textColor = dec.textColor || dec.color || '#FFF8E7';
+  const userScale = dec.scale ?? 1;
+  const rotRad = ((dec.rotation || 0) * Math.PI) / 180;
+
+  const [font, setFont] = useState<any | null>(() => typefaceFontCache[fontStyleId] || null);
+
+  useEffect(() => {
+    let mounted = true;
+    if (typefaceFontCache[fontStyleId]) {
+      setFont(typefaceFontCache[fontStyleId]);
+    } else {
+      loadTypefaceFont(fontStyleId).then((loaded) => {
+        if (mounted && loaded) setFont(loaded);
+      });
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [fontStyleId]);
+
+  const textGeometry = useMemo(() => {
+    if (!font) return null;
+    try {
+      const safeText = (text || 'Happy Birthday').slice(0, MAX_CUSTOM_TEXT_LENGTH);
+      const geo = new TextGeometry(safeText, {
+        font,
+        size: 0.28,
+        depth: 0.07,
+        height: 0.07,
+        curveSegments: 6,
+        bevelEnabled: true,
+        bevelThickness: 0.012,
+        bevelSize: 0.008,
+        bevelSegments: 2,
+      } as any);
+
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox!;
+      const rawW = Math.max(0.01, bb.max.x - bb.min.x);
+      const rawH = Math.max(0.01, bb.max.y - bb.min.y);
+      const cx = (bb.min.x + bb.max.x) / 2;
+      const cy = (bb.min.y + bb.max.y) / 2;
+      const minZ = bb.min.z;
+
+      // Center X/Y and place base of extrusion at z=0
+      geo.translate(-cx, -cy, -minZ);
+
+      // Fit within usable cake surface before user scale
+      const maxW = isTop
+        ? shape === 'round'
+          ? currentRadius * 1.55
+          : currentRadius * 1.75
+        : shape === 'round'
+        ? currentRadius * 1.25
+        : currentRadius * 1.65;
+      const maxH = Math.min(tierHeight * 0.55, currentRadius * 0.85);
+      const fitScale = Math.min(1, maxW / rawW, maxH / rawH) * userScale;
+      geo.scale(fitScale, fitScale, fitScale);
+
+      // For round side placement: bend geometry along cylinder surface
+      if (!isTop && shape === 'round') {
+        const R = currentRadius + 0.04;
+        const posAttr = geo.attributes.position;
+        for (let i = 0; i < posAttr.count; i++) {
+          const vx = posAttr.getX(i);
+          const vy = posAttr.getY(i);
+          const vz = posAttr.getZ(i);
+          const phi = vx / R;
+          const r = R + vz;
+          posAttr.setXYZ(i, Math.sin(phi) * r, vy, Math.cos(phi) * r);
+        }
+        posAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+      }
+
+      return geo;
+    } catch (err) {
+      console.warn('[CustomText] TextGeometry error:', err);
+      return null;
+    }
+  }, [font, text, isTop, shape, currentRadius, tierHeight, userScale]);
+
+  useEffect(() => {
+    return () => {
+      if (textGeometry) textGeometry.dispose();
+    };
+  }, [textGeometry]);
+
+  const handleClick = (e: any) => {
+    e.stopPropagation();
+    if (onSelect) onSelect(dec.id);
+  };
+
+  // Fallback procedural 3D block text if font not loaded yet or failed
+  if (!textGeometry || !font) {
+    const fallbackDepth = 0.07 * userScale;
+    const fallbackScale = Math.min(1, (currentRadius * 1.4) / (Math.max(1, text.length) * 0.32)) * userScale;
+
+    if (isTop) {
+      const posX = (dec.x / 400 - 0.5) * currentRadius * 1.4;
+      const posZ = (dec.y / 400 - 0.5) * currentRadius * 1.4;
+      const clampedR = shape === 'round' ? currentRadius * 0.75 : currentRadius * 0.82;
+      const dist = Math.hypot(posX, posZ);
+      const cx = dist > clampedR ? (posX / dist) * clampedR : posX;
+      const cz = dist > clampedR ? (posZ / dist) * clampedR : posZ;
+      return (
+        <group
+          position={[cx, tierHeight / 2 + 0.03, cz]}
+          userData={{ decId: dec.id }}
+          onClick={handleClick}
+        >
+          <group rotation={[0, rotRad, 0]}>
+            <group rotation={[-Math.PI / 2, 0, 0]}>
+              <Fallback3DText text={text} color={textColor} scale={fallbackScale} depth={fallbackDepth} />
+            </group>
+          </group>
+        </group>
+      );
+    }
+
+    const angle = (dec.x / 400) * Math.PI * 2;
+    const localY = ((dec.y / 400) - 0.5) * tierHeight * 0.6;
+    if (shape === 'round') {
+      return (
+        <group
+          position={[0, localY, 0]}
+          rotation={[0, angle + rotRad, 0]}
+          userData={{ decId: dec.id }}
+          onClick={handleClick}
+        >
+          <group position={[0, 0, currentRadius + 0.04]}>
+            <Fallback3DText text={text} color={textColor} scale={fallbackScale} depth={fallbackDepth} />
+          </group>
+        </group>
+      );
+    }
+
+    // Square side fallback
+    const u = ((dec.x % 400) + 400) % 400 / 400;
+    const side = Math.floor(u * 4) % 4;
+    const localT = (u * 4) % 1 - 0.5;
+    const inset = currentRadius * 1.2;
+    const along = localT * inset;
+    const surf = currentRadius + 0.04;
+    let pos: [number, number, number] = [along, localY, surf];
+    let rotY = 0;
+    if (side === 1) { pos = [surf, localY, -along]; rotY = Math.PI / 2; }
+    else if (side === 2) { pos = [-along, localY, -surf]; rotY = Math.PI; }
+    else if (side === 3) { pos = [-surf, localY, along]; rotY = -Math.PI / 2; }
+
+    return (
+      <group position={pos} rotation={[0, rotY + rotRad, 0]} userData={{ decId: dec.id }} onClick={handleClick}>
+        <Fallback3DText text={text} color={textColor} scale={fallbackScale} depth={fallbackDepth} />
+      </group>
+    );
+  }
+
+  // Render actual TextGeometry
+  if (isTop) {
+    let posX = (dec.x / 400 - 0.5) * currentRadius * 1.4;
+    let posZ = (dec.y / 400 - 0.5) * currentRadius * 1.4;
+    const clampedR = shape === 'round' ? currentRadius * 0.75 : currentRadius * 0.82;
+    const dist = Math.hypot(posX, posZ);
+    if (dist > clampedR) {
+      posX = (posX / dist) * clampedR;
+      posZ = (posZ / dist) * clampedR;
+    }
+
+    return (
+      <group
+        position={[posX, tierHeight / 2 + 0.03, posZ]}
+        userData={{ decId: dec.id }}
+        onClick={handleClick}
+      >
+        <group rotation={[0, rotRad, 0]}>
+          <mesh
+            geometry={textGeometry}
+            rotation={[-Math.PI / 2, 0, 0]}
+            castShadow
+            onClick={handleClick}
+          >
+            <meshStandardMaterial color={textColor} roughness={0.32} metalness={0.08} />
+          </mesh>
+        </group>
+      </group>
+    );
+  }
+
+  // Side placement
+  const angle = (dec.x / 400) * Math.PI * 2;
+  const localY = ((dec.y / 400) - 0.5) * tierHeight * 0.6;
+
+  if (shape === 'round') {
+    // Geometry is already bent around origin at radius R = currentRadius + 0.04
+    return (
+      <group
+        position={[0, localY, 0]}
+        rotation={[0, angle + rotRad, 0]}
+        userData={{ decId: dec.id }}
+        onClick={handleClick}
+      >
+        <mesh geometry={textGeometry} castShadow onClick={handleClick}>
+          <meshStandardMaterial color={textColor} roughness={0.32} metalness={0.08} />
+        </mesh>
+      </group>
+    );
+  }
+
+  // Square side: flat tangent on one of 4 faces
+  const u = (((dec.x % 400) + 400) % 400) / 400;
+  const side = Math.floor(u * 4) % 4;
+  const localT = (u * 4) % 1 - 0.5;
+  const inset = currentRadius * 1.2;
+  const along = localT * inset;
+  const surf = currentRadius + 0.04;
+
+  let pos: [number, number, number] = [along, localY, surf];
+  let rotY = 0;
+  if (side === 1) { pos = [surf, localY, -along]; rotY = Math.PI / 2; }
+  else if (side === 2) { pos = [-along, localY, -surf]; rotY = Math.PI; }
+  else if (side === 3) { pos = [-surf, localY, along]; rotY = -Math.PI / 2; }
+
+  return (
+    <group
+      position={pos}
+      rotation={[0, rotY + rotRad, 0]}
+      userData={{ decId: dec.id }}
+      onClick={handleClick}
+    >
+      <mesh geometry={textGeometry} castShadow onClick={handleClick}>
+        <meshStandardMaterial color={textColor} roughness={0.32} metalness={0.08} />
+      </mesh>
+    </group>
+  );
+};
+
+
   // --- DRAG AND DROP STATE ---
   const [isDragging, setIsDragging] = useState(false);
   const [dragPos, setDragPos] = useState({ x: 0, y: 0 });
@@ -333,60 +1444,6 @@ const Piping = ({ shape, radius, yPos }: { shape: string, radius: number, yPos: 
     setIsDragging(false);
   };
 
-  // Function to calculate 3D position and add decoration
-  const handleDropDecoration = (point: THREE.Vector3, tierIndex: number, element: any, radius: number) => {
-    if (!point) return;
-
-    const isTopFrosting = 
-      element?.element_name?.toLowerCase().includes('top') || 
-      element?.category?.toLowerCase().includes('top') ||
-      element?.element?.element_name?.toLowerCase().includes('top') ||
-      element?.element?.category?.toLowerCase().includes('top');
-
-    const tierH = 1.2; 
-    // Check if the user tapped the top of the cake
-    const isTopPlacement = Math.abs(point.y - tierH / 2) < 0.05;
-
-    let normalizedX, normalizedY;
-
-    if (isTopFrosting) {
-      normalizedX = 200; 
-      normalizedY = 200;
-    } else if (isTopPlacement) {
-      // Map the X and Z coordinates for flat top placement
-      normalizedX = ((point.x / (radius * 2)) + 0.5) * 400;
-      normalizedY = ((point.z / (radius * 2)) + 0.5) * 400;
-    } else {
-      // Map angle and height for side placement
-      const angle = Math.atan2(point.x, point.z);
-      normalizedX = (angle / (Math.PI * 2)) * 400;
-      if (normalizedX < 0) normalizedX += 400;
-      normalizedY = ((point.y / tierH) + 0.5) * 400;
-    }
-
-    const safeElement = {
-      ...element,
-      element_name: element.element_name || element.element?.element_name || 'unknown',
-      element_type: element.element_type || element.element?.element_type || 'unknown',
-      category: element.category || element.element?.category || '',
-    };
-
-    const newDec = {
-      id: `${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
-      elementId: element.id,
-      x: normalizedX,
-      y: normalizedY,
-      tierIndex: tierIndex,
-      isTopPlacement: isTopPlacement || isTopFrosting, // 
-      element: safeElement,
-      scale: 1.5,
-      rotation: 0,
-    };
-
-    setPlacedDecorations(prev => [...prev, newDec]);
-    setDraggedElement(null); 
-  };
-
 
 
 
@@ -401,7 +1458,9 @@ const Cake3D = ({
   isAutoRotating, rotationX, rotationY, zoomLevel, viewMode, activeTab, activeDraggedElement, onDropDecoration, 
   selectedDecorationId, 
   onSelectDecoration, 
-  onRemoveDecoration
+  onRemoveDecoration,
+  registerGlobals = true,
+  autoFitHeight = false,
 }: any) => {
   const groupRef = useRef<THREE.Group>(null);
   const interactiveGroupRef = useRef<THREE.Group>(null); 
@@ -409,12 +1468,13 @@ const Cake3D = ({
 
 
   useEffect(() => {
+    if (!registerGlobals) return;
     (global as any).cakeCamera = camera;
     (global as any).cakeScene = scene;
     if (interactiveGroupRef.current) {
       (global as any).cakeGroup = interactiveGroupRef.current;
     }
-  }, [camera, scene, tierCount]); 
+  }, [camera, scene, tierCount, registerGlobals]); 
 
 
   const baseRadius = sizeInches / 8; 
@@ -451,8 +1511,24 @@ const Cake3D = ({
     }
 
     // 3. Camera positioning
+    // Support both plain number and Reanimated shared value for zoomLevel
+    const zoomRaw =
+      typeof zoomLevel === 'object' && zoomLevel !== null && 'value' in zoomLevel
+        ? zoomLevel.value
+        : zoomLevel;
+    const safeZoom =
+      typeof zoomRaw === 'number' && !Number.isNaN(zoomRaw) ? zoomRaw : 10;
+
+    // When autoFitHeight is enabled (Order Summary), pull the camera back
+    // proportionally for 2-tier and 3-tier cakes so the full stack is visible.
+    let heightScale = 1;
+    if (autoFitHeight) {
+      const stackSpan = totalHeight + 0.5; // board + top margin
+      heightScale = Math.max(1, stackSpan / 2.6);
+    }
+
     const cakeWidth = baseRadius * 2;
-    const dynamicZoom = (zoomLevel / 6.5) * (baseRadius * 2.5); 
+    const dynamicZoom = (safeZoom / 6.5) * (baseRadius * 2.5) * heightScale;
 
     const targetY = viewMode === 'top' 
       ? totalHeight + (dynamicZoom * 0.8) 
@@ -468,7 +1544,8 @@ const Cake3D = ({
   });
 
   const tiers = Array.from({ length: tierCount }).map((_, index) => {
-    const tierIndex = tierCount - 1 - index; 
+    // Tier 1 (tierIndex 0) at bottom/largest, Tier 2 middle, Tier 3 top/smallest
+    const tierIndex = index;
     const scaleFactor = 1 - (index * 0.25); 
     const currentRadius = baseRadius * scaleFactor;
     const boardHeight = 0.1;
@@ -658,20 +1735,32 @@ const Cake3D = ({
 
           const isSelected = selectedDecorationId === dec.id;
 
+          const isCustomText = dec.element?.element_type === 'custom_text' || !!dec.customText;
+
           return (
             <group key={dec.id}>
-              <Decoration3D
-                position={[posX, localY, posZ]}
-                rotation={[
-                  0, 
-                  // Base angle + manual rotation (converted from degrees to radians)
-                  (dec.isTopPlacement ? 0 : (dec.x / 400) * Math.PI * 2) + (dec.rotation || 0) * Math.PI / 180, 
-                  0
-                ]}
-                dec={dec}
-                onSelect={onSelectDecoration}
-                selectedDecorationId={selectedDecorationId}
-              />
+              {isCustomText ? (
+                <CustomTextDecoration3D
+                  dec={dec}
+                  shape={shape}
+                  currentRadius={currentRadius}
+                  tierHeight={tierHeight}
+                  onSelect={onSelectDecoration}
+                  selectedDecorationId={selectedDecorationId}
+                />
+              ) : (
+                <Decoration3D
+                  position={[posX, localY, posZ]}
+                  rotation={[
+                    0, 
+                    (dec.isTopPlacement ? 0 : (dec.x / 400) * Math.PI * 2) + (dec.rotation || 0) * Math.PI / 180, 
+                    0
+                  ]}
+                  dec={dec}
+                  onSelect={onSelectDecoration}
+                  selectedDecorationId={selectedDecorationId}
+                />
+              )}
 
               {isSelected && (
                 <ControlPanel
@@ -992,11 +2081,141 @@ const Decoration3D = ({
     router.back();
   };
 
+
+    // Opens Save/Discard confirmation when leaving the editor
+  const handleEditorBack = () => {
+    setShowExitConfirmModal(true);
+  };
+
   // ---- State for cake design ----
   const [elements, setElements] = useState<Record<string, DecorationElement[]>>({});
   const [categories, setCategories] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [placedDecorations, setPlacedDecorations] = useState<PlacedDecoration[]>([]);
+
+  const allElementsList = useMemo(
+    () => Object.values(elements).flat().filter((el): el is DecorationElement => !!el && !!el.element_name),
+    [elements]
+  );
+
+
+    // Checks whether the currently authenticated customer has a saved draft
+  const refreshSavedDraftState = useCallback(async () => {
+    try {
+      if (!user?.id) {
+        setSavedDraftExists(false);
+        return;
+      }
+      const raw = await AsyncStorage.getItem(getCakeDraftStorageKey(user.id));
+      setSavedDraftExists(!!raw);
+    } catch (e) {
+      console.warn('[CakeCustomization] Failed checking saved draft:', e);
+      setSavedDraftExists(false);
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    refreshSavedDraftState();
+  }, [refreshSavedDraftState]);
+
+    // ---- Stock helpers (must be below placedDecorations declaration) ----
+  const getDecorationPlacedCount = useCallback((elementId: number) => {
+    return placedDecorations.filter((d) => d.elementId === elementId).length;
+  }, [placedDecorations]);
+
+  const getRemainingStock = useCallback((item: DecorationElement) => {
+    if (item.element_type === 'custom_text' || item.id <= 0) return Number.POSITIVE_INFINITY;
+    if (item.track_stock === false || item.stock_quantity === undefined || item.stock_quantity === null) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const placed = placedDecorations.filter((d) => d.elementId === item.id).length;
+    return Math.max(0, Number(item.stock_quantity) - placed);
+  }, [placedDecorations]);
+
+
+
+    // Function to calculate 3D position and add decoration
+  const handleDropDecoration = (point: THREE.Vector3, tierIndex: number, element: any, radius: number) => {
+    if (!point) return;
+
+    const isTopFrosting = 
+      element?.element_name?.toLowerCase().includes('top') || 
+      element?.category?.toLowerCase().includes('top') ||
+      element?.element?.element_name?.toLowerCase().includes('top') ||
+      element?.element?.category?.toLowerCase().includes('top');
+
+    const tierH = 1.2;
+    const isTopPlacement = Math.abs(point.y - tierH / 2) < 0.05;
+
+    let normalizedX, normalizedY;
+
+    if (isTopFrosting) {
+      normalizedX = 200;
+      normalizedY = 200;
+    } else if (isTopPlacement) {
+      normalizedX = ((point.x / (radius * 2)) + 0.5) * 400;
+      normalizedY = ((point.z / (radius * 2)) + 0.5) * 400;
+    } else {
+      const angle = Math.atan2(point.x, point.z);
+      normalizedX = (angle / (Math.PI * 2)) * 400;
+      if (normalizedX < 0) normalizedX += 400;
+      normalizedY = ((point.y / tierH) + 0.5) * 400;
+    }
+
+    const safeElement = {
+      ...element,
+      element_name: element.element_name || element.element?.element_name || 'unknown',
+      element_type: element.element_type || element.element?.element_type || 'unknown',
+      category: element.category || element.element?.category || '',
+    };
+
+    const newDec = {
+      id: `${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+      elementId: element.id,
+      x: normalizedX,
+      y: normalizedY,
+      tierIndex: tierIndex,
+      isTopPlacement: isTopPlacement || isTopFrosting,
+      element: safeElement,
+      scale: 1.5,
+      rotation: 0,
+    };
+
+    // ── Stock limit pre-check ──
+    const existing = placedDecorations.filter((d) => d.elementId === element.id).length;
+    if (
+      element?.track_stock !== false &&
+      element?.stock_quantity !== undefined &&
+      element?.stock_quantity !== null &&
+      existing >= Number(element.stock_quantity)
+    ) {
+      Alert.alert(
+        'Stock Limit Reached',
+        `Only ${element.stock_quantity} ${element.element_name} available.`
+      );
+      setDraggedElement(null);
+      return;
+    }
+
+    // ── Add with inner stale-closure guard ──
+    setPlacedDecorations(prev => {
+      if (
+        element?.track_stock !== false &&
+        element?.stock_quantity !== undefined &&
+        element?.stock_quantity !== null
+      ) {
+        const liveCount = prev.filter((d) => d.elementId === element.id).length;
+        if (liveCount >= Number(element.stock_quantity)) {
+          return prev;
+        }
+      }
+      return [...prev, newDec];
+    });
+
+    setDraggedElement(null);
+  };
+
+
   const [cakeSizes, setCakeSizes] = useState<CakeSize[]>([]);
   const [cakeFlavors, setCakeFlavors] = useState<CakeFlavor[]>([]);
   const [selectedSize, setSelectedSize] = useState<number | null>(null);
@@ -1025,6 +2244,31 @@ const Decoration3D = ({
   const [showDecorationDetails, setShowDecorationDetails] = useState(false);
 
   const [selectedDecorationId, setSelectedDecorationId] = useState<string | null>(null);
+
+
+  const [showTextModal, setShowTextModal] = useState(false);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [textInput, setTextInput] = useState('');
+  const [selectedFontStyle, setSelectedFontStyle] = useState('sans');
+  const [selectedTextPlacement, setSelectedTextPlacement] = useState<'top' | 'side'>('top');
+  const [selectedTextTier, setSelectedTextTier] = useState<number>(0);
+  const [selectedTextColor, setSelectedTextColor] = useState('#FFF8E7');
+
+    // ── Premade Cake flow states ──
+  const [showEntryChoice, setShowEntryChoice] = useState(true);
+  const [premadeModalVisible, setPremadeModalVisible] = useState(false);
+  const [premadeStep, setPremadeStep] = useState<'designs' | 'configure'>('designs');
+  const [premadeSelectedDesignId, setPremadeSelectedDesignId] = useState<string | null>(null);
+  const [premadeSelectedTier, setPremadeSelectedTier] = useState<1 | 2 | 3>(1);
+
+
+    // ── Saved Draft & Exit Confirmation states ──
+  const [savedDraftExists, setSavedDraftExists] = useState(false);
+  const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+
+  const textInputRef = useRef<TextInput>(null); 
+
 
   // ---- Draft design (for order placement) ----
   const [customCakeDraft, setCustomCakeDraft] = useState<{
@@ -1080,6 +2324,57 @@ const Decoration3D = ({
   const summaryRotationX = useSharedValue(0.75); 
   const summaryRotationY = useSharedValue(Math.PI / 4); 
 
+  // Start values for the summary drag — held during a drag so each
+  // frame is computed relative to where the gesture began.
+  const summaryStartRotationX = useSharedValue(0.75);
+  const summaryStartRotationY = useSharedValue(Math.PI / 4);
+
+    // Static rotation values for the premade preview Canvas
+  const premadePreviewRotationX = useSharedValue(0.75);
+  const premadePreviewRotationY = useSharedValue(Math.PI / 4);
+
+    // Zoom shared values for the Order Summary preview
+  const summaryZoomSV = useSharedValue(12);
+  const summaryPinchStartZoom = useSharedValue(12);
+
+    // Drag tracking for spinning the premade preview
+  const premadeDragStartX = useRef(0.75);
+  const premadeDragStartY = useRef(Math.PI / 4);
+
+  const premadePreviewPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        // Claim touch immediately inside the preview box so the parent
+        // ScrollView does not steal the drag gesture.
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          premadeDragStartX.current = premadePreviewRotationX.value;
+          premadeDragStartY.current = premadePreviewRotationY.value;
+        },
+        onPanResponderMove: (_evt, gesture) => {
+          // Horizontal drag → yaw (spin)
+          premadePreviewRotationY.value =
+            premadeDragStartY.current + gesture.dx * 0.01;
+
+          // Vertical drag → pitch, clamped to ±45° like Cake3D's useFrame
+          const nextX = premadeDragStartX.current + gesture.dy * 0.01;
+          premadePreviewRotationX.value = Math.max(
+            -Math.PI / 4,
+            Math.min(Math.PI / 4, nextX)
+          );
+        },
+      }),
+    []
+  );
+
+  // Reset preview angle whenever the design, tier version, or modal visibility changes
+  useEffect(() => {
+    if (!premadeModalVisible) return;
+    premadePreviewRotationX.value = 0.75;
+    premadePreviewRotationY.value = Math.PI / 4;
+  }, [premadeSelectedDesignId, premadeSelectedTier, premadeModalVisible]);
+
 
   const handleScreenTap = (x: number, y: number) => {
     if (!(global as any).cakeCamera || !(global as any).cakeGroup) return;
@@ -1108,6 +2403,8 @@ const Decoration3D = ({
             rotateDecoration(obj.userData.decId, obj.userData.delta);
           } else if (obj.userData.isResizeBtn) {
             resizeDecoration(obj.userData.decId, obj.userData.delta);
+          } else if (obj.userData.isMoveSideBtn) {
+            moveSideDecoration(obj.userData.decId, obj.userData.delta);
           } else {
             setSelectedDecorationId(obj.userData.decId);
           }
@@ -1151,7 +2448,7 @@ const Decoration3D = ({
               if (normalizedX < 0) normalizedX += 400;
               normalizedY = ((localY / tierH) + 0.5) * 400;
             }
-
+ 
             setPlacedDecorations(prev => prev.map(d => 
               d.id === selectedDecorationId 
                 ? { ...d, x: normalizedX, y: normalizedY, tierIndex: tierIdx, isTopPlacement: isTopClick }
@@ -1216,6 +2513,53 @@ const Decoration3D = ({
 
   // 4. Combine them all
   const composedGesture = Gesture.Simultaneous(panGesture, pinchGesture, tapGesture);
+
+  // 5. Order-summary drag gesture — drag to spin the cake in the summary modal.
+  const summaryPanGesture = Gesture.Pan()
+    // Only activate when the user moves horizontally, so vertical swipes
+    // inside the summary's ScrollView still scroll normally.
+    .activeOffsetX([-10, 10])
+    .onStart(() => {
+      summaryStartRotationX.value = summaryRotationX.value;
+      summaryStartRotationY.value = summaryRotationY.value;
+    })
+    .onUpdate((event) => {
+      // Horizontal drag → yaw (spin)
+      summaryRotationY.value =
+        summaryStartRotationY.value + event.translationX * 0.01;
+
+      // Vertical drag → pitch, clamped to the same ±45° useFrame uses
+      const nextX = summaryStartRotationX.value + event.translationY * 0.01;
+      summaryRotationX.value = Math.max(
+        -Math.PI / 4,
+        Math.min(Math.PI / 4, nextX),
+      );
+    });
+
+
+      // Pinch-to-zoom for the Order Summary cake
+  const summaryPinchGesture = Gesture.Pinch()
+    .onStart(() => {
+      summaryPinchStartZoom.value = summaryZoomSV.value;
+    })
+    .onUpdate((event) => {
+      const next = summaryPinchStartZoom.value / Math.max(0.2, event.scale);
+      summaryZoomSV.value = Math.max(4, Math.min(26, next));
+    });
+
+  const summaryComposedGesture = Gesture.Simultaneous(
+    summaryPanGesture,
+    summaryPinchGesture
+  );
+
+
+  useEffect(() => {
+    if (showSummary) {
+      summaryRotationX.value = 0.75;
+      summaryRotationY.value = Math.PI / 4;
+      summaryZoomSV.value = 12;
+    }
+  }, [showSummary]);
 
 
 
@@ -1308,6 +2652,29 @@ const Decoration3D = ({
   };
 
 
+
+
+  // --- 3D MOVE LEFT/RIGHT ARROW ICON COMPONENT ---
+  const MoveArrowIcon = ({ direction, color }: { direction: 'left' | 'right', color: string }) => {
+    const isLeft = direction === 'left';
+    return (
+      // Mirror horizontally for the left arrow
+      <group scale={[isLeft ? -1 : 1, 1, 1]}>
+        {/* Arrow shaft */}
+        <mesh position={[-0.005, 0, 0]} renderOrder={1000} raycast={() => null}>
+          <planeGeometry args={[0.06, 0.018]} />
+          <meshBasicMaterial color={color} depthTest={false} />
+        </mesh>
+        {/* Arrowhead pointing right (mirrored for left) */}
+        <mesh position={[0.025, 0, 0]} renderOrder={1000} raycast={() => null}>
+          <circleGeometry args={[0.028, 3]} />
+          <meshBasicMaterial color={color} depthTest={false} />
+        </mesh>
+      </group>
+    );
+  };
+
+
 // --- CONTROL PANEL COMPONENT (Always faces camera) ---
  const ControlPanel = ({ 
     dec, scale, posX, localY, posZ, rotationY, 
@@ -1321,22 +2688,35 @@ const Decoration3D = ({
       }
     });
 
+    // Show Left/Right position controls ONLY for side-placed Custom Text
+    const isCustomTextDec =
+      dec?.element?.element_type === 'custom_text' || !!dec?.customText;
+    const isTopPlacement = dec?.isTopPlacement ?? dec?.textPlacement === 'top';
+    const showSideMove = isCustomTextDec && !isTopPlacement;
+
+    // Dynamically expand panel height when the third row is shown
+    const panelHeight = showSideMove ? 0.62 : 0.4;
+    const shadowHeight = showSideMove ? 0.67 : 0.45;
+    const row1Y = showSideMove ? 0.18 : 0.1;
+    const row2Y = showSideMove ? 0 : -0.1;
+    const row3Y = -0.18;
+
     return (
       <group ref={panelRef} position={[posX, localY + 0.35 * scale, posZ]}>
         {/* 1. Dark Drop Shadow */}
         <mesh position={[0, -0.015, -0.01]} renderOrder={997} raycast={() => null}>
-          <planeGeometry args={[0.75, 0.45]} />
+          <planeGeometry args={[0.75, shadowHeight]} />
           <meshBasicMaterial color="#000000" transparent opacity={0.15} depthTest={false} />
         </mesh>
 
         {/* 2. Solid White Panel Background */}
         <mesh renderOrder={998} raycast={() => null}>
-          <planeGeometry args={[0.7, 0.4]} />
+          <planeGeometry args={[0.7, panelHeight]} />
           <meshBasicMaterial color="#ffffff" transparent={false} depthTest={false} />
         </mesh>
 
         {/* ROW 1: Rotate & Remove */}
-        <group position={[0, 0.1, 0]}>
+        <group position={[0, row1Y, 0]}>
           {/* Left Rotate Button */}
           <mesh 
             position={[-0.22, 0, 0.01]} 
@@ -1382,7 +2762,7 @@ const Decoration3D = ({
         </group>
 
         {/* ROW 2: Resize */}
-        <group position={[0, -0.1, 0]}>
+        <group position={[0, row2Y, 0]}>
           {/* Scale Down (-) */}
           <mesh 
             position={[-0.1, 0, 0.01]} 
@@ -1415,6 +2795,37 @@ const Decoration3D = ({
             <meshBasicMaterial color="#4F46E5" depthTest={false} />
           </mesh>
         </group>
+
+        {/* ROW 3: Move Left / Move Right (side Custom Text only) */}
+        {showSideMove && (
+          <group position={[0, row3Y, 0]}>
+            {/* Move Left Button */}
+            <mesh 
+              position={[-0.1, 0, 0.01]} 
+              userData={{ decId: dec.id, isMoveSideBtn: true, delta: -25 }}
+              renderOrder={999}
+            >
+              <circleGeometry args={[0.08, 32]} />
+              <meshBasicMaterial color="#FEF3C7" depthTest={false} />
+            </mesh>
+            <group position={[-0.1, 0, 0.02]}>
+              <MoveArrowIcon direction="left" color="#B45309" />
+            </group>
+
+            {/* Move Right Button */}
+            <mesh 
+              position={[0.1, 0, 0.01]} 
+              userData={{ decId: dec.id, isMoveSideBtn: true, delta: 25 }}
+              renderOrder={999}
+            >
+              <circleGeometry args={[0.08, 32]} />
+              <meshBasicMaterial color="#FEF3C7" depthTest={false} />
+            </mesh>
+            <group position={[0.1, 0, 0.02]}>
+              <MoveArrowIcon direction="right" color="#B45309" />
+            </group>
+          </group>
+        )}
 
       </group>
     );
@@ -1455,10 +2866,11 @@ const Decoration3D = ({
       };
 
       safeSetPlacedDecorations(prev => {
-          if (icing) {
-            const incomingCat = element.category ?? '__no_cat__';
-            const incomingTier = activeTierIndexRef.current;
-            const filtered = prev.filter(d => {
+        // ── Icing (frosting) replacement path ──
+        if (icing) {
+          const incomingCat = element.category ?? '__no_cat__';
+          const incomingTier = activeTierIndexRef.current;
+          const filtered = prev.filter(d => {
             if (d.element.element_type !== 'icing') return true;
             const existingCat = d.element.category ?? '__no_cat__';
             const existingTier = d.tierIndex ?? 0;
@@ -1469,11 +2881,30 @@ const Decoration3D = ({
           });
           return [...filtered, newDec];
         }
-        // Regular decoration — avoid exact-position duplicates
+
+        // ── Regular decoration path ──
+        // Avoid exact-position duplicates
         const exists = prev.some(d =>
           d.elementId === element.id && d.x === canonicalX && d.y === canonicalY
         );
         if (exists) return prev;
+
+        // Stock limit guard
+        if (
+          element?.track_stock !== false &&
+          element?.stock_quantity !== undefined &&
+          element?.stock_quantity !== null
+        ) {
+          const countInPrev = prev.filter((d) => d.elementId === element.id).length;
+          if (countInPrev >= Number(element.stock_quantity)) {
+            Alert.alert(
+              'Stock Limit Reached',
+              `Only ${element.stock_quantity} ${element.element_name} available.`
+            );
+            return prev;
+          }
+        }
+
         return [...prev, newDec];
       });
 
@@ -1528,6 +2959,334 @@ const Decoration3D = ({
     );
   }, [safeSetPlacedDecorations]);
 
+
+
+    // Move a side-placed decoration (e.g. side Custom Text) left/right around the cake
+  const moveSideDecoration = useCallback((id: string, delta: number) => {
+    safeSetPlacedDecorations((prev) =>
+      prev.map((d) => {
+        if (d.id !== id) return d;
+        const isTop = d.isTopPlacement ?? d.textPlacement === 'top';
+        if (isTop) return d; // never move top-placed items
+        const nextX = (((Number(d.x) || 0) + delta) % 400 + 400) % 400;
+        return { ...d, x: nextX };
+      })
+    );
+  }, [safeSetPlacedDecorations]);
+
+
+
+
+    // ---- Custom 3D Text handlers ----
+  const openCustomTextModal = useCallback((decToEdit?: PlacedDecoration) => {
+    if (decToEdit) {
+      setEditingTextId(decToEdit.id);
+      setTextInput(decToEdit.customText || decToEdit.element?.element_name || '');
+      setSelectedFontStyle(decToEdit.fontStyle || decToEdit.colors?.__customText?.fontStyle || 'sans');
+      setSelectedTextPlacement(decToEdit.isTopPlacement ? 'top' : 'side');
+      setSelectedTextTier(Math.min(tierCount - 1, Math.max(0, decToEdit.tierIndex ?? 0)));
+      setSelectedTextColor(decToEdit.textColor || decToEdit.color || '#FFF8E7');
+    } else {
+      setEditingTextId(null);
+      setTextInput('');
+      setSelectedFontStyle('sans');
+      setSelectedTextPlacement('top');
+      setSelectedTextTier(Math.min(tierCount - 1, Math.max(0, activeTierIndexRef.current)));
+      setSelectedTextColor('#FFF8E7');
+    }
+    setShowTextModal(true);
+  }, [tierCount]);
+
+  const handleSaveCustomText = useCallback(() => {
+    const trimmed = textInput.trim().slice(0, MAX_CUSTOM_TEXT_LENGTH);
+    if (!trimmed) {
+      Alert.alert('Empty Text', 'Please enter a message for your cake.');
+      return;
+    }
+
+    const textElement: DecorationElement = {
+      id: -1,
+      element_name: trimmed,
+      element_type: 'custom_text',
+      category: 'Custom Text',
+      default_price: 0,
+    };
+
+    if (editingTextId) {
+      safeSetPlacedDecorations((prev) =>
+        prev.map((d) => {
+          if (d.id !== editingTextId) return d;
+          const placementChanged = (d.isTopPlacement ? 'top' : 'side') !== selectedTextPlacement;
+          return {
+            ...d,
+            customText: trimmed,
+            fontStyle: selectedFontStyle,
+            isTopPlacement: selectedTextPlacement === 'top',
+            textPlacement: selectedTextPlacement,
+            tierIndex: selectedTextTier,
+            textColor: selectedTextColor,
+            color: selectedTextColor,
+            x: placementChanged ? (selectedTextPlacement === 'top' ? 200 : 0) : d.x,
+            y: 200,
+            element: { ...(d.element || textElement), ...textElement, element_name: trimmed },
+            colors: {
+              ...(d.colors || {}),
+              __customText: {
+                text: trimmed,
+                fontStyle: selectedFontStyle,
+                placement: selectedTextPlacement,
+                color: selectedTextColor,
+              },
+            },
+          };
+        })
+      );
+    } else {
+      const newId = `text-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+      const newDec: PlacedDecoration = {
+        id: newId,
+        elementId: -1,
+        x: selectedTextPlacement === 'top' ? 200 : 0,
+        y: 200,
+        scale: 1,
+        rotation: 0,
+        tierIndex: selectedTextTier,
+        isTopPlacement: selectedTextPlacement === 'top',
+        textPlacement: selectedTextPlacement,
+        customText: trimmed,
+        fontStyle: selectedFontStyle,
+        textColor: selectedTextColor,
+        color: selectedTextColor,
+        element: textElement,
+        colors: {
+          __customText: {
+            text: trimmed,
+            fontStyle: selectedFontStyle,
+            placement: selectedTextPlacement,
+            color: selectedTextColor,
+          },
+        },
+      };
+      safeSetPlacedDecorations((prev) => [...prev, newDec]);
+      setSelectedDecorationId(newId);
+    }
+
+    setShowTextModal(false);
+    setEditingTextId(null);
+  }, [
+    textInput,
+    editingTextId,
+    selectedFontStyle,
+    selectedTextPlacement,
+    selectedTextTier,
+    selectedTextColor,
+    safeSetPlacedDecorations,
+  ]);
+
+  // Safeguard when reducing tiers so decorations/text on removed tiers move safely
+  const handleTierCountChange = useCallback((newCount: number) => {
+    if (newCount >= tierCount) {
+      setTierCount(newCount);
+      return;
+    }
+    const hasOutOfRange = placedDecorations.some((d) => (d.tierIndex ?? 0) >= newCount);
+    if (!hasOutOfRange) {
+      setTierCount(newCount);
+      return;
+    }
+    Alert.alert(
+      'Reduce Cake Tiers',
+      `Some decorations are on tiers above Tier ${newCount}. They will be moved to Tier ${newCount} so they are not lost.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Move & Continue',
+          onPress: () => {
+            safeSetPlacedDecorations((prev) =>
+              prev.map((d) => {
+                const t = d.tierIndex ?? 0;
+                return t >= newCount ? { ...d, tierIndex: newCount - 1 } : d;
+              })
+            );
+            setActiveTierIndex(newCount - 1);
+            activeTierIndexRef.current = newCount - 1;
+            setTierCount(newCount);
+          },
+        },
+      ]
+    );
+  }, [tierCount, placedDecorations, safeSetPlacedDecorations]);
+
+
+
+    // ---- Tier swapping (swaps all decorations + frosting attached to the two tiers) ----
+  const swapTiers = useCallback((tierA: number, tierB: number) => {
+    if (tierA === tierB) return;
+
+    safeSetPlacedDecorations((prev) =>
+      prev.map((dec) => {
+        const currentTier = dec.tierIndex ?? 0;
+        if (currentTier === tierA) {
+          return { ...dec, tierIndex: tierB };
+        }
+        if (currentTier === tierB) {
+          return { ...dec, tierIndex: tierA };
+        }
+        return dec;
+      })
+    );
+
+    // Keep active tier pointing at the same tier configuration after it moves
+    const currentActive = activeTierIndexRef.current;
+    let nextActive = currentActive;
+    if (currentActive === tierA) nextActive = tierB;
+    else if (currentActive === tierB) nextActive = tierA;
+
+    setActiveTierIndex(nextActive);
+    activeTierIndexRef.current = nextActive;
+
+    // Note: selectedDecorationId is the decoration's stable `id` string,
+    // so selection, rotation, scale and position remain attached to the same
+    // decoration even after its tierIndex changes.
+  }, [safeSetPlacedDecorations]);
+
+
+    // ── Resolve a premade version into existing PlacedDecoration records ──
+  const resolvePremadeVersionDecorations = useCallback(
+    (version: PremadeVersion, applyStockLimits: boolean) => {
+      const warnings: string[] = [];
+      const catalogByName: Record<string, DecorationElement> = {};
+      allElementsList.forEach((el) => {
+        if (el?.element_name) catalogByName[el.element_name.toLowerCase()] = el;
+      });
+
+      const usageCount: Record<number, number> = {};
+      const decorated: PlacedDecoration[] = [];
+      let seq = 0;
+      const nextId = (prefix: string) =>
+        `${prefix}-${Date.now()}-${seq++}-${Math.random().toString(36).slice(2, 6)}`;
+
+      // Icings (frosting) are stored as placed decorations with element_type 'icing'
+      version.icings.forEach((ic) => {
+        const el = catalogByName[ic.elementName.toLowerCase()];
+        if (!el || el.is_active === false) {
+          warnings.push(`${ic.elementName} is unavailable and was skipped.`);
+          return;
+        }
+        decorated.push({
+          id: nextId('premade-icing'),
+          elementId: el.id,
+          x: 0,
+          y: 0,
+          tierIndex: ic.tierIndex,
+          isTopPlacement: ic.elementName.toLowerCase().includes('top'),
+          element: el,
+        });
+      });
+
+      // Decorations
+      version.decorations.forEach((spec) => {
+        const el = catalogByName[spec.elementName.toLowerCase()];
+        if (!el || el.is_active === false) {
+          warnings.push(`${spec.elementName} is unavailable and was skipped.`);
+          return;
+        }
+        if (
+          applyStockLimits &&
+          el.track_stock !== false &&
+          el.stock_quantity !== undefined &&
+          el.stock_quantity !== null
+        ) {
+          const used = usageCount[el.id] || 0;
+          if (used >= Number(el.stock_quantity)) {
+            const msg = `${el.element_name} is out of stock or limit reached; some instances were removed.`;
+            if (!warnings.includes(msg)) warnings.push(msg);
+            return;
+          }
+        }
+        usageCount[el.id] = (usageCount[el.id] || 0) + 1;
+        decorated.push({
+          id: nextId('premade'),
+          elementId: el.id,
+          x: spec.x,
+          y: spec.y,
+          tierIndex: spec.tierIndex,
+          isTopPlacement: spec.isTopPlacement,
+          scale: spec.scale ?? 1.4,
+          rotation: spec.rotation ?? 0,
+          element: el,
+        });
+      });
+
+      return { decorations: decorated, warnings };
+    },
+    [allElementsList]
+  );
+
+
+
+    // ── Preview state for the Premade selection modal ──
+  const premadePreview = useMemo(() => {
+    if (!premadeModalVisible || !premadeSelectedDesignId) return null;
+    const design = PREMADE_CAKE_DESIGNS.find((d) => d.id === premadeSelectedDesignId);
+    if (!design) return null;
+    const version = design.versions[premadeSelectedTier];
+    const { decorations, warnings } = resolvePremadeVersionDecorations(version, false);
+
+    const frostingMap: Record<number, { side?: string; top?: string }> = {};
+    decorations.forEach((dec) => {
+      if (dec.element?.element_type !== 'icing') return;
+      const tierIdx = dec.tierIndex ?? 0;
+      const pos = getIcingPosition(dec.element.element_name);
+      const color = getIcingColorFromName(dec.element.element_name);
+      if (!frostingMap[tierIdx]) frostingMap[tierIdx] = {};
+      frostingMap[tierIdx][pos] = color;
+    });
+
+    return { design, version, decorations, warnings, tierFrostings: frostingMap };
+  }, [
+    premadeModalVisible,
+    premadeSelectedDesignId,
+    premadeSelectedTier,
+    resolvePremadeVersionDecorations,
+  ]);
+
+
+
+    // ── Load a premade design into the existing customization state ──
+  const applyPremadeDesign = useCallback(
+    (designId: string, tierCountChoice: 1 | 2 | 3) => {
+      const design = PREMADE_CAKE_DESIGNS.find((d) => d.id === designId);
+      if (!design) return;
+      const version = design.versions[tierCountChoice];
+
+      if (allElementsList.length === 0) {
+        Alert.alert('Loading', 'Decoration catalog is still loading. Please try again in a moment.');
+        return;
+      }
+
+      const { decorations, warnings } = resolvePremadeVersionDecorations(version, true);
+
+      safeSetPlacedDecorations(() => decorations);
+      setTierCount(version.tierCount);
+      setSelectedShape(version.shape || 'round');
+      setActiveTierIndex(0);
+      activeTierIndexRef.current = 0;
+      setSelectedDecorationId(null);
+      setDraggedElement(null);
+      setActiveTab('decorate');
+      setPremadeModalVisible(false);
+      setShowEntryChoice(false);
+
+      if (warnings.length > 0) {
+        Alert.alert('Some decorations were adjusted', warnings.join('\n'));
+      }
+    },
+    [allElementsList, resolvePremadeVersionDecorations, safeSetPlacedDecorations]
+  );
+
+
+
   // ---- Gesture creators ----
   const createAddGesture = (element: DecorationElement) => {
     return Gesture.Pan()
@@ -1573,6 +3332,9 @@ const Decoration3D = ({
     fetchCakeFlavors();
   }, []);
 
+
+  
+
   useEffect(() => {
     if (!elements || Object.keys(elements).length === 0) return;
     const all = Object.values(elements).flat();
@@ -1603,8 +3365,12 @@ const Decoration3D = ({
         });
 
         setElements(withCategory);
-        setCategories(data.categories || []);
-        if (data.categories?.length > 0) setSelectedCategory(data.categories[0]);
+        const apiCategories = data.categories || [];
+        const allCats = apiCategories.includes('Custom Text')
+          ? apiCategories
+          : ['Custom Text', ...apiCategories];
+        setCategories(allCats);
+        if (allCats.length > 0) setSelectedCategory(allCats[0]);
       } else {
         // fallback default elements
         const defaultElements: Record<string, DecorationElement[]> = {
@@ -1628,8 +3394,9 @@ const Decoration3D = ({
           ],
         };
         setElements(defaultElements);
-        setCategories(Object.keys(defaultElements));
-        setSelectedCategory('Fruit');
+        const fallbackCats = ['Custom Text', ...Object.keys(defaultElements)];
+        setCategories(fallbackCats);
+        setSelectedCategory('Custom Text');
       }
     } catch (err) {
       console.error('Failed to fetch design elements', err);
@@ -1674,6 +3441,78 @@ const Decoration3D = ({
       setSelectedFlavor(1);
     }
   };
+
+
+
+  // Refresh decoration stock & draft availability whenever screen regains focus
+  useFocusEffect(
+    useCallback(() => {
+      fetchDesignElements();
+      refreshSavedDraftState();
+    }, [refreshSavedDraftState])
+  );
+
+  // Intercept Android hardware back button inside customization editor
+  useFocusEffect(
+    useCallback(() => {
+      const onBackPress = () => {
+        if (showExitConfirmModal) {
+          setShowExitConfirmModal(false);
+          return true;
+        }
+        if (premadeModalVisible) {
+          if (premadeStep === 'configure') setPremadeStep('designs');
+          else {
+            setPremadeModalVisible(false);
+            setShowEntryChoice(true);
+          }
+          return true;
+        }
+        if (showTextModal) {
+          setShowTextModal(false);
+          return true;
+        }
+        if (showSummary) {
+          setShowSummary(false);
+          return true;
+        }
+        if (showPickupModal) {
+          setShowPickupModal(false);
+          setCustomCakeDraft(null);
+          return true;
+        }
+        if (isImageModalVisible) {
+          setIsImageModalVisible(false);
+          return true;
+        }
+        if (showDatePicker) {
+          setShowDatePicker(false);
+          return true;
+        }
+        if (showEntryChoice) {
+          return false; // let default navigation handle entry screen
+        }
+        // Inside editor -> ask to save or discard
+        setShowExitConfirmModal(true);
+        return true;
+      };
+
+      const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+      return () => sub.remove();
+    }, [
+      showExitConfirmModal,
+      premadeModalVisible,
+      premadeStep,
+      showTextModal,
+      showSummary,
+      showPickupModal,
+      isImageModalVisible,
+      showDatePicker,
+      showEntryChoice,
+    ])
+  );
+
+
 
   const removeDecoration = (id: string) => {
     setPlacedDecorations(prev => {
@@ -1727,6 +3566,238 @@ const Decoration3D = ({
     return total * qty;
   };
 
+
+
+    // ── Final stock validation before submitting order ──
+  const validateCurrentDecorationStock = useCallback((): boolean => {
+    const counts: Record<number, number> = {};
+    placedDecorations.forEach((d) => {
+      if (
+        d.element?.element_type === 'icing' ||
+        d.element?.element_type === 'custom_text' ||
+        !!d.customText
+      ) {
+        return;
+      }
+      counts[d.elementId] = (counts[d.elementId] || 0) + 1;
+    });
+
+    const byId: Record<number, DecorationElement> = {};
+    allElementsList.forEach((el) => {
+      byId[el.id] = el;
+    });
+
+    const problems: string[] = [];
+    Object.entries(counts).forEach(([idStr, qty]) => {
+      const el = byId[Number(idStr)];
+      if (!el) return;
+      if (el.is_active === false) {
+        problems.push(`${el.element_name} is inactive.`);
+        return;
+      }
+      if (
+        el.track_stock !== false &&
+        el.stock_quantity !== undefined &&
+        el.stock_quantity !== null &&
+        qty > Number(el.stock_quantity)
+      ) {
+        problems.push(`${el.element_name}: selected ${qty}, only ${el.stock_quantity} available.`);
+      }
+    });
+
+    if (problems.length > 0) {
+      Alert.alert('Insufficient Decoration Stock', problems.join('\n'));
+      return false;
+    }
+    return true;
+  }, [placedDecorations, allElementsList]);
+
+
+
+  
+    // ── Save current customization as draft for this customer ──
+  const handleSaveDraft = useCallback(async () => {
+    if (savingDraft) return;
+    if (!user?.id) {
+      Alert.alert('Sign In Required', 'Please sign in to save your cake customization.');
+      return;
+    }
+
+    setSavingDraft(true);
+    try {
+      const draft = {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        selectedShape,
+        tierCount,
+        selectedSize,
+        selectedFlavor,
+        frostingFlavor,
+        quantity,
+        specialInstructions,
+        placedDecorations,
+      };
+
+      await AsyncStorage.setItem(
+        getCakeDraftStorageKey(user.id),
+        JSON.stringify(draft)
+      );
+
+      setSavedDraftExists(true);
+      setShowExitConfirmModal(false);
+
+      Alert.alert('Customization Saved', 'Your cake customization has been saved.', [
+        { text: 'OK', onPress: () => goBackToDashboard() },
+      ]);
+    } catch (err) {
+      console.warn('[CakeCustomization] Save draft failed:', err);
+      Alert.alert('Save Failed', 'Could not save your cake customization. Please try again.');
+    } finally {
+      setSavingDraft(false);
+    }
+  }, [
+    savingDraft,
+    user?.id,
+    selectedShape,
+    tierCount,
+    selectedSize,
+    selectedFlavor,
+    frostingFlavor,
+    quantity,
+    specialInstructions,
+    placedDecorations,
+    goBackToDashboard,
+  ]);
+
+  // ── Discard current session without deleting an existing saved draft ──
+  const handleDiscardDraft = useCallback(() => {
+    setShowExitConfirmModal(false);
+
+    // Reset in-memory customization so the screen is clean if reused,
+    // but DO NOT delete AsyncStorage — previously saved draft remains intact.
+    safeSetPlacedDecorations(() => []);
+    setTierCount(1);
+    setSelectedShape('round');
+    setQuantity(1);
+    setSpecialInstructions('');
+    setFrostingFlavor('');
+    setSelectedDecorationId(null);
+    setDraggedElement(null);
+
+    Alert.alert('Customization Discarded', 'Your current cake changes were discarded.', [
+      { text: 'OK', onPress: () => goBackToDashboard() },
+    ]);
+  }, [safeSetPlacedDecorations, goBackToDashboard]);
+
+  // ── Load saved draft when customer picks "Continue Saved Customization" ──
+  const handleContinueSavedDraft = useCallback(async () => {
+    if (!user?.id) return;
+    try {
+      const raw = await AsyncStorage.getItem(getCakeDraftStorageKey(user.id));
+      if (!raw) {
+        setSavedDraftExists(false);
+        Alert.alert('No Saved Draft', 'No saved cake customization was found.');
+        return;
+      }
+
+      const draft = JSON.parse(raw);
+      if (!draft || !Array.isArray(draft.placedDecorations)) {
+        Alert.alert('Invalid Draft', 'Saved customization data is invalid or corrupted.');
+        return;
+      }
+
+      // Rehydrate decoration elements against current catalog when available
+      const byId: Record<number, DecorationElement> = {};
+      allElementsList.forEach((el) => {
+        byId[el.id] = el;
+      });
+
+      const restoredDecorations: PlacedDecoration[] = draft.placedDecorations.map(
+        (d: any) => {
+          const catalogEl = d?.elementId > 0 ? byId[d.elementId] : undefined;
+          return {
+            ...d,
+            element: catalogEl
+              ? {
+                  ...(d.element || {}),
+                  ...catalogEl,
+                  element_type: d.element?.element_type || catalogEl.element_type,
+                  category: catalogEl.category || d.element?.category,
+                }
+              : d.element,
+          };
+        }
+      );
+
+      safeSetPlacedDecorations(() => restoredDecorations);
+
+      if (draft.selectedShape === 'round' || draft.selectedShape === 'square') {
+        setSelectedShape(draft.selectedShape);
+      }
+      if ([1, 2, 3].includes(draft.tierCount)) {
+        setTierCount(draft.tierCount);
+      }
+      if (draft.selectedSize !== undefined) {
+        setSelectedSize(draft.selectedSize);
+      }
+      if (draft.selectedFlavor !== undefined) {
+        setSelectedFlavor(draft.selectedFlavor);
+      }
+      if (typeof draft.frostingFlavor === 'string') {
+        setFrostingFlavor(draft.frostingFlavor);
+      }
+      if (typeof draft.quantity === 'number' && draft.quantity >= 1) {
+        setQuantity(draft.quantity);
+      }
+      if (typeof draft.specialInstructions === 'string') {
+        setSpecialInstructions(draft.specialInstructions);
+      }
+
+      setActiveTierIndex(0);
+      activeTierIndexRef.current = 0;
+      setSelectedDecorationId(null);
+      setDraggedElement(null);
+      setActiveTab('decorate');
+      setPremadeModalVisible(false);
+      setShowEntryChoice(false);
+
+      // Warn if restored items exceed current stock / inactive status
+      const issues: string[] = [];
+      const counts: Record<number, number> = {};
+      restoredDecorations.forEach((d) => {
+        if (
+          d.element?.element_type === 'icing' ||
+          d.element?.element_type === 'custom_text' ||
+          d.customText
+        ) {
+          return;
+        }
+        counts[d.elementId] = (counts[d.elementId] || 0) + 1;
+      });
+      Object.entries(counts).forEach(([idStr, qty]) => {
+        const el = byId[Number(idStr)];
+        if (!el) return;
+        if (el.is_active === false) {
+          issues.push(`${el.element_name} is currently inactive.`);
+        } else if (
+          el.track_stock !== false &&
+          el.stock_quantity != null &&
+          qty > Number(el.stock_quantity)
+        ) {
+          issues.push(`${el.element_name}: selected ${qty}, only ${el.stock_quantity} available.`);
+        }
+      });
+      if (issues.length > 0) {
+        Alert.alert('Stock Notice', issues.join('\n'));
+      }
+    } catch (err) {
+      console.warn('[CakeCustomization] Restore draft failed:', err);
+      Alert.alert('Restore Failed', 'Could not load your saved cake customization.');
+    }
+  }, [user?.id, allElementsList, safeSetPlacedDecorations]);
+
+
+
   // ---- Confirm Order handler (saves design and opens pickup modal) ----
   const handleConfirmOrder = async () => {
     const sizeId = selectedSize ?? cakeSizes[0]?.id;
@@ -1740,6 +3811,9 @@ const Decoration3D = ({
       return;
     }
 
+
+    if (!validateCurrentDecorationStock()) return;
+
     setSubmitting(true);
     try {
       // ─── Build multipart payload ───
@@ -1751,18 +3825,43 @@ const Decoration3D = ({
       formData.append('design_name', 'Custom Cake');
       if (specialInstructions) formData.append('special_instructions', specialInstructions);
       formData.append('total_price', String(calculateTotal()));
+
+      // Safe fallback element_id for custom_text decorations (avoids FK 422)
+      const allElementsList = Object.values(elements).flat();
+      const fallbackElementId =
+        allElementsList.find((e) => e && e.id > 0)?.id ??
+        allElementsList[0]?.id ??
+        1;
+
       formData.append('decorations', JSON.stringify(
-        decorations.map(d => ({
-          element_id: d.elementId,
-          x: d.x,
-          y: d.y,
-          scale: d.scale ?? 1,
-          rotation: d.rotation ?? 0,   // ← ADD
-          color: d.color ?? null,
-          colors: d.colors ?? null,
-          tier_index: d.tierIndex ?? 0,
-        }))
+        decorations.map(d => {
+          const isCustomText = d.element?.element_type === 'custom_text' || !!d.customText;
+          const serializedColors = isCustomText
+            ? {
+                ...(d.colors || {}),
+                __customText: {
+                  text: d.customText || d.element?.element_name || '',
+                  fontStyle: d.fontStyle || (d.colors as any)?.__customText?.fontStyle || 'sans',
+                  placement: d.isTopPlacement ? 'top' : 'side',
+                  color: d.textColor || d.color || '#FFF8E7',
+                  element_type: 'custom_text',
+                },
+              }
+            : d.colors ?? null;
+
+          return {
+            element_id: isCustomText ? fallbackElementId : d.elementId,
+            x: d.x,
+            y: d.y,
+            scale: d.scale ?? 1,
+            rotation: d.rotation ?? 0,
+            color: isCustomText ? (d.textColor || d.color || '#FFF8E7') : (d.color ?? null),
+            colors: serializedColors,
+            tier_index: d.tierIndex ?? 0,
+          };
+        })
       ));
+
       if (referenceImage) {
         formData.append('reference_image', {
           uri: referenceImage.uri,
@@ -1891,6 +3990,17 @@ const Decoration3D = ({
   const visibleSizes = useMemo(
     () => cakeSizes.filter(s => s.shape === selectedShape && s.is_active),
     [cakeSizes, selectedShape]
+  );
+
+
+    const selectedCustomTextDec = useMemo(
+    () =>
+      placedDecorations.find(
+        (d) =>
+          d.id === selectedDecorationId &&
+          (d.element?.element_type === 'custom_text' || !!d.customText)
+      ),
+    [placedDecorations, selectedDecorationId]
   );
 
 
@@ -2032,7 +4142,7 @@ const Decoration3D = ({
         
         {/* ── Header ── */}
         <LinearGradient colors={[SAGE, SAGE_DARK]} style={styles.header}>
-          <TouchableOpacity onPress={goBackToDashboard} style={styles.backBtn}>
+          <TouchableOpacity onPress={handleEditorBack} style={styles.backBtn}>
             <Ionicons name="chevron-back" size={24} color={SOFT_WHITE} />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Design Your Cake</Text>
@@ -2121,30 +4231,79 @@ const Decoration3D = ({
                 </ScrollView>
 
                 {/* Decor Items Grid */}
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  {(elements[selectedCategory || ''] || []).map(item => (
-                    <TouchableOpacity 
-                      key={item.id} 
-                      style={styles.decorCard}
-                      onPress={() => {
-                        // 1. Stop the camera from spinning
-                        setIsAutoRotating(false);
-                        // 2. Enter drop mode
-                        setDraggedElement(item);
-                      }}
+                {/* Edit selected text button (if a custom text is currently selected) */}
+                {selectedCustomTextDec && (
+                  <TouchableOpacity
+                    style={styles.editSelectedTextBtn}
+                    onPress={() => openCustomTextModal(selectedCustomTextDec)}
+                  >
+                    <Ionicons name="create-outline" size={16} color="#fff" />
+                    <Text style={styles.editSelectedTextBtnText} numberOfLines={1}>
+                      Edit Text: "{selectedCustomTextDec.customText || selectedCustomTextDec.element?.element_name}"
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                {/* Custom Text option */}
+                {selectedCategory === 'Custom Text' ? (
+                  <View style={styles.customTextSection}>
+                    <TouchableOpacity
+                      style={styles.customTextCard}
+                      activeOpacity={0.8}
+                      onPress={() => openCustomTextModal()}
                     >
-                      <View style={styles.decorImgWrap}>
-                        <SvgDecoration 
-                          svgSource={resolveUrl(item.svg_source)} 
-                          imageUrl={getDecorationSource(item.element_name, item.image_url)}
-                          size={40} 
-                        />
+                      <View style={styles.customTextIconWrap}>
+                        <Ionicons name="text-outline" size={26} color={SAGE} />
                       </View>
-                      <Text style={styles.decorName} numberOfLines={1}>{item.element_name}</Text>
-                      <Text style={styles.decorPrice}>₱{item.default_price}</Text>
+                      <Text style={styles.customTextCardTitle}>Custom 3D Text</Text>
+                      <Text style={styles.customTextCardSub}>
+                        Add a personalized message on top or side of your cake
+                      </Text>
                     </TouchableOpacity>
-                  ))}
+                  </View>
+                ) : (
+                /* Decor Items Grid */
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  {(elements[selectedCategory || ''] || []).map(item => {
+                    const remaining = getRemainingStock(item);
+                    const outOfStock = remaining <= 0;
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={[styles.decorCard, outOfStock && { opacity: 0.45 }]}
+                        disabled={outOfStock}
+                        onPress={() => {
+                          if (outOfStock) {
+                            Alert.alert('Out of Stock', `${item.element_name} is currently out of stock.`);
+                            return;
+                          }
+                          setIsAutoRotating(false);
+                          setDraggedElement(item);
+                        }}
+                      >
+                        <View style={styles.decorImgWrap}>
+                          <SvgDecoration
+                            svgSource={resolveUrl(item.svg_source)}
+                            imageUrl={getDecorationSource(item.element_name, item.image_url)}
+                            size={40}
+                          />
+                        </View>
+                        <Text style={styles.decorName} numberOfLines={1}>{item.element_name}</Text>
+                        <Text style={styles.decorPrice}>₱{item.default_price}</Text>
+                        {item.track_stock !== false && item.stock_quantity !== undefined && item.stock_quantity !== null && (
+                          <Text style={{
+                            fontSize: 10, fontWeight: '700',
+                            color: outOfStock ? '#DC2626' : SAGE,
+                            marginTop: 2,
+                          }}>
+                            {outOfStock ? 'Out of Stock' : `Stock: ${remaining}`}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
                 </ScrollView>
+                )}
                 <Text style={styles.hintText}>Tap to choose how many & pattern • drag onto the cake</Text>
               </View>
             )}
@@ -2165,11 +4324,92 @@ const Decoration3D = ({
                 <Text style={styles.sectionLabel}>TIERS</Text>
                 <View style={styles.row}>
                   {[1, 2, 3].map(n => (
-                    <TouchableOpacity key={n} style={[styles.optionBtn, tierCount === n && styles.optionBtnActive]} onPress={() => setTierCount(n)}>
+                    <TouchableOpacity key={n} style={[styles.optionBtn, tierCount === n && styles.optionBtnActive]} onPress={() => handleTierCountChange(n)}>
                       <Text style={[styles.optionText, tierCount === n && styles.optionTextActive]}>{n}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
+
+
+                {/* ── SWAP TIERS (only when 2 or 3 tiers selected) ── */}
+                {tierCount > 1 && (
+                  <>
+                    <Text style={styles.sectionLabel}>SWAP TIERS</Text>
+                    <View style={styles.tierSwapList}>
+
+                      {tierCount === 2 && (
+                        <TouchableOpacity
+                          style={styles.tierSwapBtn}
+                          activeOpacity={0.75}
+                          onPress={() => swapTiers(0, 1)}
+                        >
+                          <View style={styles.tierSwapChip}>
+                            <Text style={styles.tierSwapChipText}>Tier 1</Text>
+                          </View>
+                          <View style={styles.tierSwapIconBadge}>
+                            <Ionicons name="swap-horizontal" size={18} color="#fff" />
+                          </View>
+                          <View style={styles.tierSwapChip}>
+                            <Text style={styles.tierSwapChipText}>Tier 2</Text>
+                          </View>
+                        </TouchableOpacity>
+                      )}
+
+                      {tierCount === 3 && (
+                        <>
+                          <TouchableOpacity
+                            style={styles.tierSwapBtn}
+                            activeOpacity={0.75}
+                            onPress={() => swapTiers(0, 1)}
+                          >
+                            <View style={styles.tierSwapChip}>
+                              <Text style={styles.tierSwapChipText}>Tier 1</Text>
+                            </View>
+                            <View style={styles.tierSwapIconBadge}>
+                              <Ionicons name="swap-horizontal" size={18} color="#fff" />
+                            </View>
+                            <View style={styles.tierSwapChip}>
+                              <Text style={styles.tierSwapChipText}>Tier 2</Text>
+                            </View>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={styles.tierSwapBtn}
+                            activeOpacity={0.75}
+                            onPress={() => swapTiers(0, 2)}
+                          >
+                            <View style={styles.tierSwapChip}>
+                              <Text style={styles.tierSwapChipText}>Tier 1</Text>
+                            </View>
+                            <View style={styles.tierSwapIconBadge}>
+                              <Ionicons name="swap-horizontal" size={18} color="#fff" />
+                            </View>
+                            <View style={styles.tierSwapChip}>
+                              <Text style={styles.tierSwapChipText}>Tier 3</Text>
+                            </View>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={styles.tierSwapBtn}
+                            activeOpacity={0.75}
+                            onPress={() => swapTiers(1, 2)}
+                          >
+                            <View style={styles.tierSwapChip}>
+                              <Text style={styles.tierSwapChipText}>Tier 2</Text>
+                            </View>
+                            <View style={styles.tierSwapIconBadge}>
+                              <Ionicons name="swap-horizontal" size={18} color="#fff" />
+                            </View>
+                            <View style={styles.tierSwapChip}>
+                              <Text style={styles.tierSwapChipText}>Tier 3</Text>
+                            </View>
+                          </TouchableOpacity>
+                        </>
+                      )}
+
+                    </View>
+                  </>
+                )}
 
                 <Text style={styles.sectionLabel}>SIZE</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -2342,14 +4582,492 @@ const Decoration3D = ({
 
       </SafeAreaView>
 
+
+        {/* ── Custom 3D Text Modal ── */}
+        <Modal visible={showTextModal} animationType="slide" transparent onRequestClose={() => setShowTextModal(false)}>
+          <View style={styles.modalOverlay}>
+            <KeyboardAvoidingView
+              style={{ flex: 1, width: '100%', justifyContent: 'flex-end' }}
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            >
+              <View style={styles.customTextModal}>
+                <View style={styles.modalHandle} />
+                <View style={styles.customTextModalHeader}>
+                  <Text style={styles.modalTitle}>
+                    {editingTextId ? 'Edit Custom Text' : 'Custom 3D Text'}
+                  </Text>
+                  <TouchableOpacity onPress={() => setShowTextModal(false)} style={styles.textModalCloseBtn}>
+                    <Ionicons name="close" size={20} color={MUTED_GRAY} />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+                  <Text style={styles.sectionLabel}>MESSAGE</Text>
+                  <TextInput
+                    style={styles.textInputBox}
+                    placeholder="e.g. Happy Birthday"
+                    placeholderTextColor={MUTED_GRAY}
+                    value={textInput}
+                    onChangeText={(t) => setTextInput(t.slice(0, MAX_CUSTOM_TEXT_LENGTH))}
+                    maxLength={MAX_CUSTOM_TEXT_LENGTH}
+                  />
+                  <Text style={styles.charCountText}>{textInput.length}/{MAX_CUSTOM_TEXT_LENGTH}</Text>
+
+                  <Text style={styles.sectionLabel}>FONT STYLE</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+                    {CUSTOM_TEXT_FONTS.map((f) => {
+                      const active = selectedFontStyle === f.id;
+                      return (
+                        <TouchableOpacity
+                          key={f.id}
+                          style={[styles.fontStyleCard, active && styles.fontStyleCardActive]}
+                          onPress={() => setSelectedFontStyle(f.id)}
+                        >
+                          <Text style={[styles.fontStylePreview, f.previewStyle, active && { color: '#fff' }]}>
+                            Aa
+                          </Text>
+                          <Text style={[styles.fontStyleLabel, active && { color: '#fff' }]} numberOfLines={1}>
+                            {f.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <Text style={styles.sectionLabel}>PLACEMENT</Text>
+                  <View style={styles.row}>
+                    <TouchableOpacity
+                      style={[styles.optionBtn, { flex: 1 }, selectedTextPlacement === 'top' && styles.optionBtnActive]}
+                      onPress={() => setSelectedTextPlacement('top')}
+                    >
+                      <Ionicons name="arrow-up-circle-outline" size={16} color={selectedTextPlacement === 'top' ? '#fff' : SAGE} />
+                      <Text style={[styles.optionText, selectedTextPlacement === 'top' && styles.optionTextActive]}>
+                        Top of Cake
+                      </Text>
+                    </TouchableOpacity>
+                    <View style={{ width: 10 }} />
+                    <TouchableOpacity
+                      style={[styles.optionBtn, { flex: 1 }, selectedTextPlacement === 'side' && styles.optionBtnActive]}
+                      onPress={() => setSelectedTextPlacement('side')}
+                    >
+                      <Ionicons name="ellipse-outline" size={16} color={selectedTextPlacement === 'side' ? '#fff' : SAGE} />
+                      <Text style={[styles.optionText, selectedTextPlacement === 'side' && styles.optionTextActive]}>
+                        Side of Cake
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {tierCount > 1 && (
+                    <>
+                      <Text style={styles.sectionLabel}>TIER</Text>
+                      <View style={styles.row}>
+                        {Array.from({ length: tierCount }).map((_, idx) => (
+                          <TouchableOpacity
+                            key={idx}
+                            style={[
+                              styles.optionBtn,
+                              { flex: 1 },
+                              selectedTextTier === idx && styles.optionBtnActive,
+                            ]}
+                            onPress={() => setSelectedTextTier(idx)}
+                          >
+                            <Text style={[styles.optionText, selectedTextTier === idx && styles.optionTextActive]}>
+                              Tier {idx + 1}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </>
+                  )}
+
+                  <Text style={styles.sectionLabel}>TEXT COLOR</Text>
+                  <View style={styles.colorSwatchRow}>
+                    {CUSTOM_TEXT_COLORS.map((c) => {
+                      const active = selectedTextColor === c.value;
+                      return (
+                        <TouchableOpacity
+                          key={c.value}
+                          style={[styles.colorSwatch, { backgroundColor: c.value }, active && styles.colorSwatchActive]}
+                          onPress={() => setSelectedTextColor(c.value)}
+                        >
+                          {active && <Ionicons name="checkmark" size={14} color={c.value === '#FFFFFF' || c.value === '#FFF8E7' ? SAGE : '#fff'} />}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  <View style={styles.customTextModalFooter}>
+                    {editingTextId && (
+                      <TouchableOpacity
+                        style={[styles.modalBtn, styles.textDeleteBtn]}
+                        onPress={() => {
+                          removeDecoration(editingTextId);
+                          setSelectedDecorationId(null);
+                          setShowTextModal(false);
+                          setEditingTextId(null);
+                        }}
+                      >
+                        <Text style={styles.modalBtnText}>Delete</Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={[styles.modalBtn, styles.modalBtnCancel, { flex: 1 }]}
+                      onPress={() => setShowTextModal(false)}
+                    >
+                      <Text style={styles.modalBtnText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.modalBtn, styles.modalBtnConfirm, { flex: 1 }]}
+                      onPress={handleSaveCustomText}
+                    >
+                      <Text style={styles.modalBtnTextConfirm}>
+                        {editingTextId ? 'Save Changes' : 'Add to Cake'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </ScrollView>
+              </View>
+            </KeyboardAvoidingView>
+          </View>
+        </Modal>
+
+
+
+
+            {/* ── Entry Choice Modal ── */}
+      <Modal
+        visible={showEntryChoice}
+        animationType="fade"
+        transparent={false}
+        onRequestClose={goBackToDashboard}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: CREAM }}>
+          <View style={styles.entryChoiceContainer}>
+            <TouchableOpacity style={styles.entryBackBtn} onPress={goBackToDashboard}>
+              <Ionicons name="chevron-back" size={22} color={SAGE} />
+            </TouchableOpacity>
+
+            <Text style={styles.entryChoiceTitle}>How would you like to start?</Text>
+            <Text style={styles.entryChoiceSubtitle}>
+              Choose a ready-made design or create your own from scratch.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.entryChoiceCard}
+              activeOpacity={0.85}
+              onPress={() => {
+                setShowEntryChoice(false);
+                setPremadeModalVisible(true);
+                setPremadeStep('designs');
+                setPremadeSelectedDesignId(null);
+              }}
+            >
+              <View style={styles.entryChoiceIconWrap}>
+                <MaterialCommunityIcons name="cake-variant-outline" size={34} color={SAGE} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.entryChoiceCardTitle}>Premade Cake</Text>
+                <Text style={styles.entryChoiceCardDesc}>
+                  Choose a ready-made cake design and customize it to your preference.
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={MUTED_GRAY} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.entryChoiceCard}
+              activeOpacity={0.85}
+              onPress={() => setShowEntryChoice(false)}
+            >
+              <View style={styles.entryChoiceIconWrap}>
+                <MaterialCommunityIcons name="palette-outline" size={34} color={SAGE} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.entryChoiceCardTitle}>Design Your Own Cake</Text>
+                <Text style={styles.entryChoiceCardDesc}>
+                  Start with a plain cake and create your own design from scratch.
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={MUTED_GRAY} />
+            </TouchableOpacity>
+
+
+
+            {savedDraftExists && (
+              <TouchableOpacity
+                style={styles.entryChoiceCard}
+                activeOpacity={0.85}
+                onPress={handleContinueSavedDraft}
+              >
+                <View style={styles.entryChoiceIconWrap}>
+                  <MaterialCommunityIcons
+                    name="file-document-edit-outline"
+                    size={34}
+                    color={SAGE}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.entryChoiceCardTitle}>
+                    Continue Saved Customization
+                  </Text>
+                  <Text style={styles.entryChoiceCardDesc}>
+                    Resume editing your previously saved cake design.
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color={MUTED_GRAY} />
+              </TouchableOpacity>
+            )}
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      {/* ── Premade Cake Selection Modal ── */}
+      <Modal
+        visible={premadeModalVisible}
+        animationType="slide"
+        transparent={false}
+        onRequestClose={() => {
+          if (premadeStep === 'configure') setPremadeStep('designs');
+          else {
+            setPremadeModalVisible(false);
+            setShowEntryChoice(true);
+          }
+        }}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: CREAM }}>
+          <View style={styles.premadeModalHeader}>
+            <TouchableOpacity
+              onPress={() => {
+                if (premadeStep === 'configure') setPremadeStep('designs');
+                else {
+                  setPremadeModalVisible(false);
+                  setShowEntryChoice(true);
+                }
+              }}
+              style={styles.premadeBackBtn}
+            >
+              <Ionicons name="chevron-back" size={22} color={SAGE} />
+            </TouchableOpacity>
+            <Text style={styles.premadeModalTitle}>
+              {premadeStep === 'configure'
+                ? premadePreview?.design?.name || 'Premade Cake'
+                : 'Premade Cakes'}
+            </Text>
+            <View style={{ width: 36 }} />
+          </View>
+
+          {premadeStep === 'designs' ? (
+            <ScrollView
+              contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.premadeListHeading}>Choose a premade design</Text>
+              <Text style={styles.premadeListSub}>
+                Each design is available in 1-tier, 2-tier, and 3-tier versions.
+              </Text>
+
+              {PREMADE_CAKE_DESIGNS.map((design) => (
+                <TouchableOpacity
+                  key={design.id}
+                  style={styles.premadeDesignCard}
+                  activeOpacity={0.85}
+                  onPress={() => {
+                    setPremadeSelectedDesignId(design.id);
+                    setPremadeSelectedTier(1);
+                    setPremadeStep('configure');
+                  }}
+                >
+                  <View style={[styles.premadeDesignIcon, { backgroundColor: design.accent || SAGE }]}>
+                    <MaterialCommunityIcons name="cake-variant" size={26} color="#fff" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.premadeDesignName}>{design.name}</Text>
+                    <Text style={styles.premadeDesignDesc}>{design.description}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color={MUTED_GRAY} />
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          ) : (
+            <ScrollView
+              contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+              showsVerticalScrollIndicator={false}
+            >
+              {premadePreview && (
+                <>
+                  <Text style={styles.premadePreviewName}>{premadePreview.design.name}</Text>
+                  <Text style={styles.premadePreviewDesc}>{premadePreview.design.description}</Text>
+
+                  <View style={[styles.premadePreviewCanvasWrap, { position: 'relative' }]}>
+                    <Canvas style={{ flex: 1 }}>
+                      <ambientLight intensity={0.6} />
+                      <directionalLight position={[5, 10, 5]} intensity={1.5} castShadow />
+                      <directionalLight position={[-5, 5, -5]} intensity={0.5} />
+                      <Cake3D
+                        shape={premadePreview.version.shape || 'round'}
+                        tierCount={premadePreview.version.tierCount}
+                        sizeInches={8}
+                        tierFrostings={premadePreview.tierFrostings}
+                        placedDecorations={premadePreview.decorations}
+                        isAutoRotating={false}
+                        rotationX={premadePreviewRotationX}
+                        rotationY={premadePreviewRotationY}
+                        zoomLevel={10}
+                        viewMode="side"
+                        selectedDecorationId={null}
+                        activeTab="preview"
+                        activeDraggedElement={null}
+                        onDropDecoration={() => {}}
+                        registerGlobals={false}
+                      />
+                    </Canvas>
+
+                    {/* Touch overlay — drag to spin/rotate the premade cake */}
+                    <View
+                      style={StyleSheet.absoluteFill}
+                      {...premadePreviewPanResponder.panHandlers}
+                    >
+                      <View style={styles.premadeDragHint} pointerEvents="none">
+                        <Ionicons name="sync-outline" size={12} color={SAGE} />
+                        <Text style={styles.premadeDragHintText}>Drag to rotate</Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <Text style={styles.premadeTierLabel}>SELECT TIER VERSION</Text>
+                  <View style={styles.premadeTierRow}>
+                    {[1, 2, 3].map((t) => (
+                      <TouchableOpacity
+                        key={t}
+                        style={[
+                          styles.premadeTierBtn,
+                          premadeSelectedTier === t && styles.premadeTierBtnActive,
+                        ]}
+                        onPress={() => setPremadeSelectedTier(t as 1 | 2 | 3)}
+                      >
+                        <Text
+                          style={[
+                            styles.premadeTierBtnText,
+                            premadeSelectedTier === t && styles.premadeTierBtnTextActive,
+                          ]}
+                        >
+                          {t} {t === 1 ? 'Tier' : 'Tiers'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {premadePreview.warnings.length > 0 && (
+                    <View style={styles.premadeWarningBox}>
+                      <Ionicons name="alert-circle-outline" size={16} color="#B45309" />
+                      <Text style={styles.premadeWarningText}>
+                        {premadePreview.warnings.join('\n')}
+                      </Text>
+                    </View>
+                  )}
+
+                  <TouchableOpacity
+                    style={styles.premadeCustomizeBtn}
+                    activeOpacity={0.88}
+                    onPress={() =>
+                      applyPremadeDesign(premadePreview.design.id, premadeSelectedTier)
+                    }
+                  >
+                    <LinearGradient
+                      colors={[SAGE, SAGE_DARK]}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={styles.premadeCustomizeGrad}
+                    >
+                      <Text style={styles.premadeCustomizeText}>Customize This Cake</Text>
+                    </LinearGradient>
+                  </TouchableOpacity>
+                </>
+              )}
+            </ScrollView>
+          )}
+        </SafeAreaView>
+      </Modal>
+
+
+
+            {/* ── Save or Discard Confirmation Modal ── */}
+      <Modal
+        visible={showExitConfirmModal}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowExitConfirmModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.exitConfirmBox}>
+            <View style={styles.exitConfirmHeaderRow}>
+              <View style={styles.exitConfirmIconWrap}>
+                <MaterialCommunityIcons name="cake-variant-outline" size={28} color={SAGE} />
+              </View>
+              <TouchableOpacity
+                onPress={() => setShowExitConfirmModal(false)}
+                style={styles.exitConfirmCloseBtn}
+                disabled={savingDraft}
+              >
+                <Ionicons name="close" size={20} color={MUTED_GRAY} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.exitConfirmTitle}>Save your customization?</Text>
+            <Text style={styles.exitConfirmSub}>
+              You can save this cake design and continue editing it later, or discard your current changes.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.exitConfirmBtn}
+              activeOpacity={0.88}
+              disabled={savingDraft}
+              onPress={handleSaveDraft}
+            >
+              <LinearGradient
+                colors={[SAGE, SAGE_DARK]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.exitConfirmGrad}
+              >
+                {savingDraft ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.exitConfirmBtnText}>Save Customized Cake</Text>
+                )}
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.exitDiscardBtn}
+              activeOpacity={0.85}
+              disabled={savingDraft}
+              onPress={handleDiscardDraft}
+            >
+              <Text style={styles.exitDiscardBtnText}>Discard Customized Cake</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.exitKeepEditingBtn}
+              activeOpacity={0.7}
+              disabled={savingDraft}
+              onPress={() => setShowExitConfirmModal(false)}
+            >
+              <Text style={styles.exitKeepEditingText}>Keep Editing</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* YOUR EXISTING MODALS (UNTOUCHED) ARE INSERTED BELOW            */}
       {/* ═══════════════════════════════════════════════════════════════ */}
 
       {/* ── Summary Modal ── */}
       <Modal visible={showSummary} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
             <View style={styles.modalHandle} />
             <Text style={styles.modalTitle}>Order Summary</Text>
 
@@ -2357,37 +5075,71 @@ const Decoration3D = ({
               {/* Summary canvas - NOW 3D */}
               <View style={styles.summaryCanvasWrapper}>
                 <View
-                  style={[styles.summaryCanvas, { borderWidth: 0, backgroundColor: '#F8F5F0' }]}
+                  style={[
+                    styles.summaryCanvas,
+                    { borderWidth: 0, backgroundColor: '#F8F5F0', position: 'relative' },
+                  ]}
                 >
                   <Canvas>
                     <ambientLight intensity={0.5} />
                     <directionalLight position={[5, 10, 5]} intensity={1.5} />
                     <directionalLight position={[-5, 5, -5]} intensity={0.5} />
-                    
+
                     <Cake3D
                       shape={selectedShape}
                       tierCount={tierCount}
                       sizeInches={cakeSizes.find(s => s.id === selectedSize)?.size_inches || 8}
                       tierFrostings={tierFrostings}
                       placedDecorations={placedDecorations}
-                      
-                      // 👇 USE STATIC VALUES HERE
-                      isAutoRotating={false} 
-                      rotationX={summaryRotationX} 
+                      isAutoRotating={false}
+                      rotationX={summaryRotationX}
                       rotationY={summaryRotationY}
-                      zoomLevel={10} 
+                      zoomLevel={summaryZoomSV}
                       viewMode="side"
-
-                      // 👇 FIX THE FADED DECORATIONS
-                      selectedDecorationId={null} 
-                      
+                      selectedDecorationId={null}
                       activeTab={activeTab}
                       activeDraggedElement={draggedElement}
                       onDropDecoration={handleDropDecoration}
+                      registerGlobals={false}
+                      autoFitHeight
                     />
                   </Canvas>
+
+                  {/* Drag to rotate + Pinch to zoom overlay */}
+                  <GestureDetector gesture={summaryComposedGesture}>
+                    <View style={StyleSheet.absoluteFill} />
+                  </GestureDetector>
+
+                  {/* Hint (non-interactive) */}
+                  <View style={styles.summaryDragHint} pointerEvents="none">
+                    <Ionicons name="sync-outline" size={12} color={SAGE} />
+                    <Text style={styles.summaryDragHintText}>
+                      Drag to rotate • Pinch to zoom
+                    </Text>
+                  </View>
+
+                  {/* Manual zoom in/out controls */}
+                  <View style={styles.summaryZoomControls}>
+                    <TouchableOpacity
+                      style={styles.summaryZoomBtn}
+                      onPress={() => {
+                        summaryZoomSV.value = Math.max(4, summaryZoomSV.value - 1.5);
+                      }}
+                    >
+                      <Ionicons name="add" size={20} color={SAGE} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.summaryZoomBtn}
+                      onPress={() => {
+                        summaryZoomSV.value = Math.min(26, summaryZoomSV.value + 1.5);
+                      }}
+                    >
+                      <Ionicons name="remove" size={20} color={SAGE} />
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
+              
 
               {/* Summary details */}
               <View style={styles.summaryRow}>
@@ -2479,7 +5231,10 @@ const Decoration3D = ({
             </View>
           </View>
         </View>
+      </GestureHandlerRootView>
       </Modal>
+
+
 
       {/* ─── Pickup Schedule Modal (inside cake customization) ─── */}
       <Modal visible={showPickupModal} animationType="slide" transparent>
@@ -3399,6 +6154,583 @@ fullScreenImage: {
   width: '100%',
   height: '100%',
 },
+
+  tierSwapList: {
+    flexDirection: 'column',
+    gap: 10,
+    marginBottom: 18,
+  },
+  tierSwapBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(79, 95, 82, 0.25)',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    shadowColor: '#4F5F52',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  tierSwapChip: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(79, 95, 82, 0.08)',
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  tierSwapChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#4F5F52',
+    letterSpacing: 0.3,
+  },
+  tierSwapIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#4F5F52',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: 10,
+    shadowColor: '#4F5F52',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+
+    editSelectedTextBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: SAGE,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    marginBottom: 12,
+  },
+  editSelectedTextBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
+    flex: 1,
+  },
+  customTextSection: {
+    marginBottom: 12,
+  },
+  customTextCard: {
+    backgroundColor: '#FAFAFA',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: 'rgba(79,95,82,0.25)',
+    borderStyle: 'dashed',
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  customTextIconWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: 'rgba(79,95,82,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  customTextCardTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: SAGE,
+    marginBottom: 4,
+  },
+  customTextCardSub: {
+    fontSize: 12,
+    color: MUTED_GRAY,
+    textAlign: 'center',
+  },
+  customTextModal: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 28,
+    maxHeight: '88%',
+  },
+  customTextModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  textModalCloseBtn: {
+    padding: 6,
+  },
+  textInputBox: {
+    backgroundColor: '#FAFAFA',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: 'rgba(166,162,154,0.3)',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 15,
+    color: SAGE,
+  },
+  charCountText: {
+    fontSize: 11,
+    color: MUTED_GRAY,
+    textAlign: 'right',
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  fontStyleCard: {
+    width: 86,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: 'rgba(166,162,154,0.3)',
+    backgroundColor: '#FAFAFA',
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  fontStyleCardActive: {
+    backgroundColor: SAGE,
+    borderColor: SAGE,
+  },
+  fontStylePreview: {
+    fontSize: 20,
+    color: SAGE,
+    marginBottom: 4,
+  },
+  fontStyleLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: MUTED_GRAY,
+    textAlign: 'center',
+  },
+  colorSwatchRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 18,
+  },
+  colorSwatch: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1.5,
+    borderColor: 'rgba(0,0,0,0.15)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  colorSwatchActive: {
+    borderWidth: 3,
+    borderColor: SAGE,
+  },
+  customTextModalFooter: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 6,
+  },
+  textDeleteBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 14,
+  },
+
+
+    entryChoiceContainer: {
+    flex: 1,
+    paddingHorizontal: 24,
+    paddingTop: 40,
+    justifyContent: 'center',
+  },
+  entryBackBtn: {
+    position: 'absolute',
+    top: 16,
+    left: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: 'rgba(79,95,82,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  entryChoiceTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    color: SAGE,
+    textAlign: 'center',
+    marginBottom: 8,
+    letterSpacing: -0.4,
+  },
+  entryChoiceSubtitle: {
+    fontSize: 13,
+    color: MUTED_GRAY,
+    textAlign: 'center',
+    marginBottom: 28,
+    lineHeight: 20,
+    paddingHorizontal: 12,
+  },
+  entryChoiceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: '#fff',
+    borderRadius: 18,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(79,95,82,0.15)',
+    shadowColor: '#4F5F52',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  entryChoiceIconWrap: {
+    width: 58,
+    height: 58,
+    borderRadius: 18,
+    backgroundColor: 'rgba(79,95,82,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  entryChoiceCardTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: SAGE,
+    marginBottom: 3,
+  },
+  entryChoiceCardDesc: {
+    fontSize: 12,
+    color: MUTED_GRAY,
+    lineHeight: 18,
+  },
+  premadeModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(79,95,82,0.1)',
+    backgroundColor: '#fff',
+  },
+  premadeBackBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(79,95,82,0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  premadeModalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: SAGE,
+  },
+  premadeListHeading: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: SAGE,
+    marginBottom: 4,
+  },
+  premadeListSub: {
+    fontSize: 12,
+    color: MUTED_GRAY,
+    marginBottom: 18,
+    lineHeight: 18,
+  },
+  premadeDesignCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1.5,
+    borderColor: 'rgba(79,95,82,0.12)',
+    shadowColor: '#4F5F52',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  premadeDesignIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  premadeDesignName: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: SAGE,
+    marginBottom: 3,
+  },
+  premadeDesignDesc: {
+    fontSize: 12,
+    color: MUTED_GRAY,
+    lineHeight: 17,
+  },
+  premadePreviewName: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: SAGE,
+    marginBottom: 4,
+  },
+  premadePreviewDesc: {
+    fontSize: 13,
+    color: MUTED_GRAY,
+    lineHeight: 19,
+    marginBottom: 14,
+  },
+  premadePreviewCanvasWrap: {
+    width: '100%',
+    height: 230,
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: '#F8F5F0',
+    borderWidth: 1,
+    borderColor: 'rgba(79,95,82,0.12)',
+    marginBottom: 18,
+  },
+  premadeTierLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: SAGE,
+    letterSpacing: 0.8,
+    marginBottom: 10,
+  },
+  premadeTierRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 18,
+  },
+  premadeTierBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: 'rgba(79,95,82,0.2)',
+    backgroundColor: '#fff',
+    alignItems: 'center',
+  },
+  premadeTierBtnActive: {
+    backgroundColor: SAGE,
+    borderColor: SAGE,
+  },
+  premadeTierBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: SAGE,
+  },
+  premadeTierBtnTextActive: {
+    color: '#fff',
+  },
+  premadeWarningBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+  },
+  premadeWarningText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#92400E',
+    lineHeight: 18,
+  },
+  premadeCustomizeBtn: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    marginTop: 4,
+    shadowColor: SAGE,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    elevation: 5,
+  },
+  premadeCustomizeGrad: {
+    paddingVertical: 16,
+    alignItems: 'center',
+    borderRadius: 16,
+  },
+  premadeCustomizeText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+
+    premadeDragHint: {
+    position: 'absolute',
+    bottom: 10,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(79,95,82,0.15)',
+  },
+  premadeDragHintText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: SAGE,
+    letterSpacing: 0.2,
+  },
+
+
+
+    summaryZoomControls: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    gap: 8,
+    zIndex: 10,
+    elevation: 5,
+  },
+  summaryZoomBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(79,95,82,0.18)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  summaryDragHint: {
+    position: 'absolute',
+    bottom: 10,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(79,95,82,0.15)',
+  },
+  summaryDragHintText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: SAGE,
+    letterSpacing: 0.2,
+  },
+
+
+
+    exitConfirmBox: {
+    backgroundColor: '#fff',
+    borderRadius: 24,
+    paddingHorizontal: 24,
+    paddingTop: 20,
+    paddingBottom: 22,
+    width: '100%',
+    maxWidth: 400,
+    alignSelf: 'center',
+  },
+  exitConfirmHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+    marginBottom: 12,
+  },
+  exitConfirmIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    backgroundColor: 'rgba(79,95,82,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exitConfirmCloseBtn: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    padding: 6,
+  },
+  exitConfirmTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: SAGE,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  exitConfirmSub: {
+    fontSize: 13,
+    color: MUTED_GRAY,
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 20,
+  },
+  exitConfirmBtn: {
+    borderRadius: 14,
+    overflow: 'hidden',
+    marginBottom: 10,
+  },
+  exitConfirmGrad: {
+    paddingVertical: 14,
+    alignItems: 'center',
+    borderRadius: 14,
+  },
+  exitConfirmBtnText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  exitDiscardBtn: {
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(239,68,68,0.35)',
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  exitDiscardBtnText: {
+    color: '#DC2626',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  exitKeepEditingBtn: {
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  exitKeepEditingText: {
+    color: MUTED_GRAY,
+    fontSize: 13,
+    fontWeight: '600',
+  },
 
 
 
