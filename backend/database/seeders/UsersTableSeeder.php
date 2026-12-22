@@ -17,7 +17,7 @@ class UsersTableSeeder extends Seeder
             [
                 'first_name' => 'North Cakes',
                 'last_name'  => 'Administrator',
-                'password'   => Hash::make('AdminNorthCakes123!'),
+                'password'   => Hash::make(' '),
                 'role'       => 'admin',
                 'is_active'  => true,
             ]

@@ -13,7 +13,7 @@ class DecorationController extends Controller
     public function index(Request $request)
     {
         $query = DesignElement::query()
-            ->where('element_type', '!=', 'icing')
+            // ✅ Include icings (Frostings - Side / Frostings - Top) so admin can activate/deactivate them
             ->where(function ($q) {
                 $q->whereNull('element_type')
                   ->orWhere('element_type', '!=', 'custom_text');

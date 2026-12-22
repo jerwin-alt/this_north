@@ -3836,13 +3836,32 @@ const Decoration3D = ({
       formData.append('decorations', JSON.stringify(
         decorations.map(d => {
           const isCustomText = d.element?.element_type === 'custom_text' || !!d.customText;
+
+          // Resolve top placement robustly:
+          // 1) explicit isTopPlacement boolean (regular decorations and custom text)
+          // 2) textPlacement ('top' | 'side')
+          // 3) colors.__customText.placement ('top' | 'side')
+          const isTopPlacement = (() => {
+            if (typeof d.isTopPlacement === 'boolean') return d.isTopPlacement;
+            if (d.textPlacement === 'top' || d.textPlacement === 'side') {
+              return d.textPlacement === 'top';
+            }
+            const ct =
+              d.colors?.__customText ||
+              (typeof d.colors?.__customText === 'object' ? d.colors.__customText : null);
+            if (ct && typeof ct === 'object' && ct.placement) {
+              return ct.placement === 'top';
+            }
+            return false;
+          })();
+
           const serializedColors = isCustomText
             ? {
                 ...(d.colors || {}),
                 __customText: {
                   text: d.customText || d.element?.element_name || '',
-                  fontStyle: d.fontStyle || (d.colors as any)?.__customText?.fontStyle || 'sans',
-                  placement: d.isTopPlacement ? 'top' : 'side',
+                  fontStyle: d.fontStyle || d.colors?.__customText?.fontStyle || 'sans',
+                  placement: isTopPlacement ? 'top' : 'side',
                   color: d.textColor || d.color || '#FFF8E7',
                   element_type: 'custom_text',
                 },
@@ -3858,6 +3877,9 @@ const Decoration3D = ({
             color: isCustomText ? (d.textColor || d.color || '#FFF8E7') : (d.color ?? null),
             colors: serializedColors,
             tier_index: d.tierIndex ?? 0,
+            // ✅ Persist top/side placement so Admin Orders + Customer previews render correctly
+            is_top_placement: isTopPlacement,
+            isTopPlacement: isTopPlacement,
           };
         })
       ));

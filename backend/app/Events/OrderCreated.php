@@ -27,16 +27,23 @@ class OrderCreated implements ShouldBroadcastNow
 
     public function broadcastWith(): array
     {
-        // Eager-load everything the Admin Orders list + Order Details need
-        // so the frontend never has to do a follow-up fetch.
-        $this->order->load([
-            'items.menu:id,name,image_url,base_price,menu_type',
-            'items.customDesign.cakeSize',
-            'items.customDesign.cakeFlavor',
-            'customer:id,first_name,last_name,phone',
-            'payments',
-        ]);
+        $order = $this->order;
 
-        return ['order' => $this->order];
+        return [
+            'order' => [
+                'id'             => $order->id,
+                'order_number'   => $order->order_number,
+                'status'         => $order->status,
+                'payment_status' => $order->payment_status,
+                'customer_id'    => $order->customer_id,
+                'customer_name'  => $order->customer_name,
+                'customer_phone' => $order->customer_phone,
+                'total_amount'   => (float) $order->total_amount,
+                'pickup_date'    => $order->pickup_date,
+                'pickup_time'    => $order->pickup_time,
+                'created_at'     => optional($order->created_at)->toISOString(),
+                'item_count'     => $order->items()->count(),
+            ],
+        ];
     }
 }

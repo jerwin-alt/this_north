@@ -2113,14 +2113,40 @@ export default function Orders() {
                     >
                       <div className="flex justify-between items-start">
                         <div>
-                          <h4 className="font-bold text-lg" style={{ color: SAGE }}>
-                            {/* Check for nested element name (mobile) OR flat name (backend) */}
-                            {selectedDecoration.element?.element_name || selectedDecoration.element_name || 'Unknown Decoration'}
-                          </h4>
-                          <p className="text-sm font-medium mt-1" style={{ color: '#1a7a3c' }}>
-                            {/* Check for nested element price (mobile) OR flat price (backend) */}
-                            ₱{Number(selectedDecoration.element?.default_price ?? selectedDecoration.default_price ?? 0).toFixed(2)}
-                          </p>
+                          {(() => {
+                            const customTextMeta =
+                              selectedDecoration?.colors?.__customText ||
+                              selectedDecoration?.customText ||
+                              selectedDecoration?.custom_text;
+
+                            if (customTextMeta) {
+                              const text =
+                                typeof customTextMeta === 'string'
+                                  ? customTextMeta
+                                  : customTextMeta?.text || 'Custom Text';
+                              return (
+                                <>
+                                  <h4 className="font-bold text-lg" style={{ color: SAGE }}>
+                                    "{text}" (Custom 3D Text)
+                                  </h4>
+                                  <p className="text-sm font-medium mt-1" style={{ color: '#1a7a3c' }}>
+                                    Custom Message
+                                  </p>
+                                </>
+                              );
+                            }
+
+                            return (
+                              <>
+                                <h4 className="font-bold text-lg" style={{ color: SAGE }}>
+                                  {selectedDecoration.element?.element_name || selectedDecoration.element_name || 'Unknown Decoration'}
+                                </h4>
+                                <p className="text-sm font-medium mt-1" style={{ color: '#1a7a3c' }}>
+                                  ₱{Number(selectedDecoration.element?.default_price ?? selectedDecoration.default_price ?? 0).toFixed(2)}
+                                </p>
+                              </>
+                            );
+                          })()}
                         </div>
                         <button 
                           onClick={() => setSelectedDecoration(null)}

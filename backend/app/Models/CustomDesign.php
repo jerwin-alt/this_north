@@ -67,24 +67,49 @@ class CustomDesign extends Model
 
         return array_map(function ($dec) use ($elements) {
             $element = $elements->get($dec['element_id'] ?? null);
+
+            // Robust top/side resolution
+            $isTop = null;
+
+            if (array_key_exists('is_top_placement', $dec) && $dec['is_top_placement'] !== null) {
+                $isTop = filter_var($dec['is_top_placement'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            }
+            if ($isTop === null && array_key_exists('isTopPlacement', $dec) && $dec['isTopPlacement'] !== null) {
+                $isTop = filter_var($dec['isTopPlacement'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            }
+            if ($isTop === null && isset($dec['textPlacement'])) {
+                $isTop = $dec['textPlacement'] === 'top';
+            }
+            if ($isTop === null && isset($dec['colors']['__customText']['placement'])) {
+                $isTop = $dec['colors']['__customText']['placement'] === 'top';
+            }
+            if ($isTop === null) {
+                $isTop = false;
+            }
+
+            $tierIndex = $dec['tier_index'] ?? $dec['tierIndex'] ?? 0;
+
             return [
-                'element_id'     => $dec['element_id'] ?? null,
-                'x'              => $dec['x'] ?? 0,
-                'y'              => $dec['y'] ?? 0,
-                'scale'          => $dec['scale'] ?? 1,
-                'rotation'       => $dec['rotation'] ?? 0, 
-                'color'          => $dec['color'] ?? null,
-                'colors'         => $dec['colors'] ?? null,
-                'tier_index'     => $dec['tier_index'] ?? 0,           // ← NEW
-                'element_name'   => $element->element_name ?? null,
-                'element_type'   => $element->element_type ?? null,
-                'category'       => $element->category ?? null,
-                'image_url'      => $element->image_url ?? null,
-                'svg_source'     => $element->svg_source ?? null,
-                'supports_color' => $element->supports_color ?? false,
-                'color_parts'    => $element->color_parts ?? null,
-                'default_price'  => $element->default_price ?? 0,
-                
+                'element_id'       => $dec['element_id'] ?? null,
+                'x'                => $dec['x'] ?? 0,
+                'y'                => $dec['y'] ?? 0,
+                'scale'            => $dec['scale'] ?? 1,
+                'rotation'         => $dec['rotation'] ?? 0,
+                'color'            => $dec['color'] ?? null,
+                'colors'           => $dec['colors'] ?? null,
+                'tier_index'       => (int) $tierIndex,
+                'tierIndex'        => (int) $tierIndex,
+                'is_top_placement' => $isTop,
+                'isTopPlacement'   => $isTop,
+                'textPlacement'    => $dec['textPlacement'] ?? ($isTop ? 'top' : 'side'),
+                'element_name'     => $element->element_name ?? null,
+                'element_type'     => $element->element_type ?? null,
+                'category'         => $element->category ?? null,
+                'image_url'        => $element->image_url ?? null,
+                'svg_source'       => $element->svg_source ?? null,
+                'supports_color'   => $element->supports_color ?? false,
+                'color_parts'      => $element->color_parts ?? null,
+                'default_price'    => $element->default_price ?? 0,
             ];
         }, $decorations);
     }

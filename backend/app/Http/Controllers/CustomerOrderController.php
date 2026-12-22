@@ -325,20 +325,26 @@ class CustomerOrderController extends Controller
 
             DB::commit();
 
-            event(new OrderCreated($order->load('items.menu', 'items.customDesign')));
+            try {
+                event(new OrderCreated($order));
+            } catch (\Throwable $e) {
+                \Log::warning('OrderCreated broadcast failed (order was saved): ' . $e->getMessage());
+            }
 
             return response()->json([
                 'message' => 'Order placed successfully. Please wait for admin approval.',
                 'order' => $order->load('items.menu', 'items.customDesign', 'payments'),
             ], 201);
 
-        } catch (\Exception $e) {
-            DB::rollBack();
-            \Log::error('Order placement failed: ' . $e->getMessage());
-            return response()->json([
-                'message' => 'Failed to place order: ' . $e->getMessage(),
-            ], 500);
-        }
+            } catch (\Exception $e) {
+                if (DB::transactionLevel() > 0) {
+                    DB::rollBack();
+                }
+                \Log::error('Order placement failed: ' . $e->getMessage());
+                return response()->json([
+                    'message' => 'Failed to place order: ' . $e->getMessage(),
+                ], 500);
+            }
     }
 
     public function updatePickupMethod(Request $request, Order $order)
